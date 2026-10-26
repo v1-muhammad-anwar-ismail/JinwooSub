@@ -1,0 +1,180 @@
+# Analisis & Rencana Arsitektur Aplikasi CLI Translate Subtitle (JinwooSub)
+
+Dokumen ini berisi pemahaman komprehensif alur kerja, analisis perbandingan teknologi (**Python vs Golang vs Kombinasi**), struktur logika manipulasi subtitle `.ass`, serta daftar alat dan bahan yang dibutuhkan untuk membangun aplikasi CLI `.exe`.
+
+---
+
+## 1. Jawaban Pertanyaan: Golang vs Python vs Kombinasi?
+
+### A. Perbandingan Objektif untuk Kebutuhan Aplikasi Ini
+
+| Parameter | Golang (Go) | Python |
+| :--- | :--- | :--- |
+| **Hasil Akhir (.exe)** | **Sangat Unggul**<br>Menghasilkan *single binary native* (`.exe`) mandiri, ukuran efisien (~15–25 MB), tanpa ketergantungan runtime. | **Cukup Baik**<br>Membutuhkan bundler seperti PyInstaller/Nuitka. Ukuran file cenderung lebih besar (35–90 MB) karena mengemas runtime Python & library C-extension. |
+| **Kecepatan Startup CLI** | **Instan (< 10 ms)**<br>Langsung berjalan tanpa proses ekstraksi. | **Sedikit Delay (0.5 – 1.5 detik)**<br>PyInstaller perlu mengekstrak binary ke folder `%TEMP%` saat pertama kali dijalankan. |
+| **Risiko False Positive Antivirus** | **Sangat Rendah**<br>Binary Go murni sangat jarang dicurigai Windows Defender. | **Sedang – Tinggi**<br>Executable hasil PyInstaller kerap dicurigai *heuristic false positive* oleh Windows Defender. |
+| **Manipulasi Subtitle (.ass & .srt)** | **Menengah**<br>Perlu modul parsing regex / string parser mandiri untuk seksi `[Script Info]`, `[V4+ Styles]`, dan `[Events]`. | **Sangat Kaya**<br>Tersedia ekosistem library matang seperti `pysubs2` yang menangani konversi ASS <-> SRT, style override, dan timecode secara presisi. |
+| **Otomatisasi Web (SubtitleCat)** | **Menengah**<br>Dapat menggunakan `chromedp` (headless Chrome) atau HTTP client langsung. | **Sangat Fleksibel**<br>Dukungan `Playwright`, `Selenium`, atau `requests` / `curl_cffi` sangat stabil dan cepat dikembangkan. |
+| **Kecepatan Pengembangan** | Cepat, kode sangat terstruktur dan *type-safe*. | Sangat Cepat (*Rapid Prototyping*). |
+
+---
+
+### B. Apakah Bagus Jika Dikombinasikan (Golang + Python)?
+
+> [!CAUTION]
+> **Mengombinasikan Golang dan Python untuk aplikasi CLI ini adalah PILIHAN YANG BURUK.**
+
+**Alasan mengapa TIDAK disarankan dikombinasikan:**
+1. **Ukuran File Membengkak Drastis**: Jika Go membundel Python embedded atau memanggil Python script, Anda harus menyertakan runtime Python utuh di dalam paket `.exe`.
+2. **Kerapuhan Jalur Eksekusi (Fragile IPC)**: Menjalankan Python dari Go melalui `os/exec` atau CGo menambah titik kegagalan (*point of failure*), masalah *path environment*, dan penanganan error antar-proses (*inter-process communication*).
+3. **Overhead Maintenance Ganda**: Anda harus merawat dua *codebase* berbeda (dependensi Go `go.mod` dan dependensi Python `requirements.txt`).
+4. **Prinsip CLI Tool**: Aplikasi utilitas video/subtitle idealnya bersifat *monolithic standalone*—mudah didistribusikan ke komputer mana pun tanpa syarat prasyarat instalasi apa pun.
+
+---
+
+### C. Rekomendasi Pilihan Bahasa
+
+* **Opsi 1 (Sangat Direkomendasikan untuk Stabilitas & Distribusi Bersih): Golang**
+  * Jika Anda menginginkan aplikasi CLI yang berukuran ringkas, langsung jalan tanpa loading ekstraksi, bebas blokir Windows Defender, dan dapat langsung memanggil `mkvmerge.exe` serta `mkvextract.exe` yang sudah ada di folder projek.
+* **Opsi 2 (Sangat Direkomendasikan untuk Kecepatan Rilis & Otomatisasi Web Kompleks): Python**
+  * Jika proses upload ke SubtitleCat memerlukan interaksi browser headless yang berat (seperti bypass deteksi Cloudflare atau rendering DOM dinamis).
+
+---
+
+## 2. Pemahaman Alur Sistem (System Flowchart)
+
+Berikut adalah diagram alir kerja sistem dari input video `.mkv` hingga menghasilkan output subtitle di folder `output_sub/`:
+
+```mermaid
+flowchart TD
+    A[Mulai: Input Video .mkv] --> B[Analisis Trek Subtitle via mkvmerge -J / ffprobe]
+    B --> C{Tersedia Subtitle English Murni?\nBukan Forced, SDH/CC, Dubtitle}
+    
+    C -- Ya --> D[Pilih Otomatis Trek English]
+    C -- Tidak --> E[Tampilkan Daftar Trek di CLI\nUser Memilih Bahasa yang Tersedia]
+    
+    D --> F[Ekstrak Subtitle via mkvextract.exe]
+    E --> F
+    
+    F --> G{Format Hasil Ekstraksi?}
+    
+    G -- .ass --> H[Simpan Header & Styles ke Temp\n[Script Info] & [V4+ Styles]]
+    H --> I[Konversi .ass ke .srt Bersih Tanpa Tag Override]
+    
+    G -- .srt --> J[Tandai Flag Asal .srt\nTemp Styles Kosong]
+    
+    I --> K[Upload .srt ke subtitlecat.com/upload.php]
+    J --> K
+    
+    K --> L[Pilih Bahasa Target: Indonesian]
+    L --> M[Monitor Progress Translasi hingga 100%]
+    M --> N[Unduh Hasil File Subtitle .srt Terjemahan]
+    
+    N --> O{Periksa Format Asal di Temp?}
+    
+    O -- Asal .ass --> P[Rekonstruksi File .ass:\n1. Title: Bahasa Indonesia - JinwooStream\n2. Pasang Ulang [V4+ Styles] Asli\n3. Tambah Style Credits di Baris Terbawah Styles\n4. Map Teks Dialog ID ke Style Asli\n5. Deteksi Timer Baris 'Default' Terakhir\n6. Tambah Dialogue Credits di Baris Paling Bawah]
+    
+    O -- Asal .srt --> Q[Pertahankan Format .srt\nTambahkan Kredit JinwooStream Sesuai Timer Terakhir]
+    
+    P --> R[CLI Meminta Input Nama File dari User]
+    Q --> R
+    
+    R --> S[Simpan File Final ke Folder output_sub/]
+    S --> T[Selesai!]
+```
+
+---
+
+## 3. Rincian Teknis & Aturan Khusus Proyek
+
+### 1. Deteksi Bahasa Inggris Murni (Filter Ketat)
+Trek subtitle harus memenuhi kriteria:
+* **Bahasa**: `eng` / `en` / `English`.
+* **Bukan Forced Track**: Properti `forced_track == false`.
+* **Bukan CC / SDH / Dubtitle / Sign**: Nama trek (*track name* / *title*) tidak boleh mengandung kata kunci (case-insensitive):
+  `forced`, `cc`, `sdh`, `dub`, `dubtitle`, `commentary`, `signs`, `songs`, `insert`.
+* **Fallback Interaktif**: Jika tidak ada yang cocok, sistem menyajikan menu interaktif bernomor agar pengguna memilih trek secara manual.
+
+---
+
+### 2. Penanganan & Rekonstruksi Format `.ass`
+Berdasarkan sampel referensi [`JinwooStream_TEMPAL_05_1080p_DubJPEN_MultiSub_track17_[ind].ass`](file:///d:/Projek%20Web/JinwooSub/JinwooStream_TEMPAL_05_1080p_DubJPEN_MultiSub_track17_%5Bind%5D.ass), struktur yang diterapkan:
+
+#### A. Bagian `[Script Info]`
+Ubah atau set nilai `Title`:
+```ini
+[Script Info]
+Title: Bahasa Indonesia - JinwooStream
+ScriptType: v4.00+
+...
+```
+
+#### B. Bagian `[V4+ Styles]`
+Pertahankan seluruh style bawaan video (seperti `Default`, `italics`, `top`, `flashback`, `sign_generic`, dll.), lalu pada baris **paling bawah** seksi styles tambahkan:
+```ini
+Style: Credits,Arial,18,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,1,8,30,30,18,0
+```
+
+#### C. Injeksi Dialogue Credits Dinamis (Mencegah Crash Pemutar Video)
+Sistem melakukan scanning mundur dari seksi `[Events]` untuk mencari baris dialog terakhir yang menggunakan style `Default`:
+```text
+Contoh baris Default terakhir:
+Dialogue: 0,0:22:02.09,0:22:03.36,Default,Seira,0,0,0,,Aku juga akan membantu!
+             ^^^^^^^^^^ ^^^^^^^^^^ (Start & End diambil dari sini)
+```
+Kemudian di baris **paling akhir file**, masukkan baris credits dengan timer dinamis tersebut:
+```ini
+Dialogue: 0,0:22:02.09,0:22:03.36,Credits,Credits,0,0,0,,Terjemahan Bahasa Indonesia\NJINWOOSTREAM
+```
+> [!NOTE]
+> Timer kredit mengikuti baris dialog `Default` terakhir agar durasinya presisi dan tidak melebihi batas waktu tayangan anime/film, sehingga mencegah crash pada player maupun desinkronisasi.
+
+---
+
+### 3. Interaksi dengan SubtitleCat (`subtitlecat.com`)
+Berdasarkan hasil analisis terhadap sumber halaman dan script `translate.js`:
+* SubtitleCat menerima file `.srt` via upload.
+* Di sisi klien/web, proses translasi membagi baris dialog menjadi *batch* (~500 karakter), memproses alih bahasa ke bahasa target `Indonesian` (`id`), dan menampilkan progress bar hingga `100.0% done`.
+* Setelah selesai, halaman menyediakan tautan download file `.srt` hasil terjemahan.
+* Sistem CLI kita akan mengotomatisasi pengiriman file, pemilihan bahasa target Indonesia, pemantauan progress status, hingga pengunduhan file hasil ke direktori kerja sementara.
+
+---
+
+## 4. Alat dan Bahan yang Dibutuhkan
+
+### A. Alat Binary Eksternal (Sudah Tersedia di Folder Projek)
+1. [`mkvmerge.exe`](file:///d:/Projek%20Web/JinwooSub/mkvmerge.exe): Digunakan untuk inspeksi trek secara instan via output JSON (`mkvmerge -J <file.mkv>`).
+2. [`mkvextract.exe`](file:///d:/Projek%20Web/JinwooSub/mkvextract.exe): Digunakan untuk mengekstrak trek subtitle yang dipilih langsung dari file MKV.
+3. [`ffmpeg.exe`](file:///d:/Projek%20Web/JinwooSub/ffmpeg.exe) & [`ffprobe.exe`](file:///d:/Projek%20Web/JinwooSub/ffprobe.exe): Sebagai *fallback utility* untuk inspeksi media atau konversi format subtitle alternatif.
+
+### B. Kebutuhan Perangkat Lunak / Dependensi Pengembangan
+
+#### Jika Menggunakan Golang:
+* **Go Compiler**: Go v1.21 ke atas.
+* **CLI UX Library**: `github.com/charmbracelet/huh` atau `github.com/AlecAivazis/survey/v2` untuk prompt interaktif di terminal (pemilihan bahasa & input nama file).
+* **Automation / HTTP Library**:
+  * `net/http` + multipart form writer untuk komunikasi direct API.
+  * Atau `github.com/chromedp/chromedp` jika otomatisasi DOM browser diperlukan.
+* **Build Command**: `go build -ldflags="-s -w" -o JinwooSub.exe main.go`.
+
+#### Jika Menggunakan Python:
+* **Python Runtime**: Python 3.10+ (sudah terinstal Python 3.13 di sistem).
+* **Library Subtitle**: `pysubs2` (manipulasi timecode, style ASS, export/import SRT).
+* **Library Browser Automation / Network**: `playwright` (headless) atau `curl_cffi` / `requests`.
+* **Library CLI Terminal**: `rich` dan `questionary` untuk tampilan UI CLI yang interaktif.
+* **Executable Compiler**: `PyInstaller` (`pyinstaller --onefile --clean main.py`).
+
+### C. Direktori & Struktur Kerja
+* Folder input video: Parameter input dari user.
+* Folder sementara (*temp*): Folder lokal sementara untuk menyimpan metadata styling `.ass` dan file `.srt` hasil ekstrak.
+* Folder output: [`d:\Projek Web\JinwooSub\output_sub\`](file:///d:/Projek%20Web/JinwooSub/output_sub).
+
+---
+
+## 5. Kesimpulan & Langkah Selanjutnya
+
+Pemahaman terhadap alur sistem, penanganan subtitle `.ass`, injeksi kredit ber-timer dinamis, dan mekanisme translasi SubtitleCat telah **sepenuhnya dipahami dan siap diimplementasikan**.
+
+Mohon konfirmasi preferensi Anda untuk bahasa utama yang akan kita gunakan:
+1. **Golang**: Untuk file `.exe` yang super ringan, cepat, mandiri, dan anti-false-positive antivirus.
+2. **Python**: Untuk siklus pengembangan cepat dan penanganan parser subtitle via library `pysubs2`.
