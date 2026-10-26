@@ -162,16 +162,26 @@ Berdasarkan hasil analisis terhadap sumber halaman dan script `translate.js`:
 
 ### B. Kebutuhan Perangkat Lunak / Dependensi Pengembangan
 
+#### Jika Menggunakan Rust (Paling Direkomendasikan untuk Single Native .exe):
+* **Rust Compiler & Cargo**: Sudah terinstal di sistem Anda (`rustc 1.98.1` & `cargo 1.98.1`).
+* **Crate CLI Interaktif & UX**:
+  * `inquire`: Prompt terminal interaktif untuk memilih trek subtitle & input nama file.
+  * `indicatif`: Progress bar dan spinner modern yang sangat halus.
+  * `colored` / `console`: Pewarnaan teks terminal aesthetic.
+* **Crate Network & Parser**:
+  * `reqwest` (dengan fitur `multipart` dan `json`): Mengirim file ke SubtitleCat dan memantau status.
+  * `serde` & `serde_json`: Membaca output JSON dari `mkvmerge -J`.
+* **Crate Subtitle & Regex**: `regex` untuk parsing tag `[Script Info]`, `[V4+ Styles]`, dan seksi `[Events]`.
+* **Build Command**: `cargo build --release` (menghasilkan `JinwooSub.exe` mandiri berukuran ~8–12 MB).
+
 #### Jika Menggunakan Golang:
-* **Go Compiler**: Go v1.21 ke atas.
-* **CLI UX Library**: `github.com/charmbracelet/huh` atau `github.com/AlecAivazis/survey/v2` untuk prompt interaktif di terminal (pemilihan bahasa & input nama file).
-* **Automation / HTTP Library**:
-  * `net/http` + multipart form writer untuk komunikasi direct API.
-  * Atau `github.com/chromedp/chromedp` jika otomatisasi DOM browser diperlukan.
+* **Go Compiler**: Sudah terinstal di sistem Anda (`go 1.26.4`).
+* **CLI UX Library**: `github.com/charmbracelet/huh` atau `survey` untuk prompt interaktif.
+* **Automation / HTTP Library**: `net/http` + multipart form writer untuk komunikasi direct API.
 * **Build Command**: `go build -ldflags="-s -w" -o JinwooSub.exe main.go`.
 
 #### Jika Menggunakan Python:
-* **Python Runtime**: Python 3.10+ (sudah terinstal Python 3.13 di sistem).
+* **Python Runtime**: Python 3.10+ (sudah terinstal `python 3.13.13` di sistem).
 * **Library Subtitle**: `pysubs2` (manipulasi timecode, style ASS, export/import SRT).
 * **Library Browser Automation / Network**: `playwright` (headless) atau `curl_cffi` / `requests`.
 * **Library CLI Terminal**: `rich` dan `questionary` untuk tampilan UI CLI yang interaktif.
@@ -188,6 +198,10 @@ Berdasarkan hasil analisis terhadap sumber halaman dan script `translate.js`:
 
 Pemahaman terhadap alur sistem, penanganan subtitle `.ass`, injeksi kredit ber-timer dinamis, dan mekanisme translasi SubtitleCat telah **sepenuhnya dipahami dan siap diimplementasikan**.
 
-Mohon konfirmasi preferensi Anda untuk bahasa utama yang akan kita gunakan:
-1. **Golang**: Untuk file `.exe` yang super ringan, cepat, mandiri, dan anti-false-positive antivirus.
-2. **Python**: Untuk siklus pengembangan cepat dan penanganan parser subtitle via library `pysubs2`.
+Di sistem Anda saat ini, **Rust (`rustc 1.98.1`), Go (`go 1.26.4`), dan Python (`python 3.13.13`) sudah tersedia semuanya**.
+
+Rekomendasi terbaik:
+1. **Rust (Pilihan Juara)**: Menghasilkan `.exe` paling kecil, paling cepat, zero-dependency, tampilan CLI interaktif termodern (`inquire` + `indicatif`), dan zero false-positive.
+2. **Golang (Pilihan Alternatif Terbaik)**: Waktu kompilasi cepat, binary mandiri, dan sangat mudah dirawat.
+3. **Python (Paling Cepat Dibuat)**: Cocok untuk script cepat, namun menghasilkan `.exe` yang membengkak karena membundel seluruh interpreter Python.
+
