@@ -4,31 +4,44 @@ Dokumen ini berisi pemahaman komprehensif alur kerja, analisis perbandingan tekn
 
 ---
 
-## 1. Jawaban Pertanyaan: Golang vs Python vs Kombinasi?
+## 1. Jawaban Pertanyaan: Golang vs Python vs Rust vs Kombinasi?
 
 ### A. Perbandingan Objektif untuk Kebutuhan Aplikasi Ini
 
-| Parameter | Golang (Go) | Python |
-| :--- | :--- | :--- |
-| **Hasil Akhir (.exe)** | **Sangat Unggul**<br>Menghasilkan *single binary native* (`.exe`) mandiri, ukuran efisien (~15–25 MB), tanpa ketergantungan runtime. | **Cukup Baik**<br>Membutuhkan bundler seperti PyInstaller/Nuitka. Ukuran file cenderung lebih besar (35–90 MB) karena mengemas runtime Python & library C-extension. |
-| **Kecepatan Startup CLI** | **Instan (< 10 ms)**<br>Langsung berjalan tanpa proses ekstraksi. | **Sedikit Delay (0.5 – 1.5 detik)**<br>PyInstaller perlu mengekstrak binary ke folder `%TEMP%` saat pertama kali dijalankan. |
-| **Risiko False Positive Antivirus** | **Sangat Rendah**<br>Binary Go murni sangat jarang dicurigai Windows Defender. | **Sedang – Tinggi**<br>Executable hasil PyInstaller kerap dicurigai *heuristic false positive* oleh Windows Defender. |
-| **Manipulasi Subtitle (.ass & .srt)** | **Menengah**<br>Perlu modul parsing regex / string parser mandiri untuk seksi `[Script Info]`, `[V4+ Styles]`, dan `[Events]`. | **Sangat Kaya**<br>Tersedia ekosistem library matang seperti `pysubs2` yang menangani konversi ASS <-> SRT, style override, dan timecode secara presisi. |
-| **Otomatisasi Web (SubtitleCat)** | **Menengah**<br>Dapat menggunakan `chromedp` (headless Chrome) atau HTTP client langsung. | **Sangat Fleksibel**<br>Dukungan `Playwright`, `Selenium`, atau `requests` / `curl_cffi` sangat stabil dan cepat dikembangkan. |
-| **Kecepatan Pengembangan** | Cepat, kode sangat terstruktur dan *type-safe*. | Sangat Cepat (*Rapid Prototyping*). |
+| Parameter | Rust | Golang (Go) | Python |
+| :--- | :--- | :--- | :--- |
+| **Hasil Akhir (.exe)** | **Sangat Sempurna**<br>Native binary murni tanpa GC (*Zero-cost abstraction*), ukuran sangat ringkas (~5–12 MB dengan `opt-level = "z"` / `strip`). | **Sangat Unggul**<br>Native binary mandiri dengan runtime GC mini, ukuran efisien (~15–25 MB). | **Cukup Baik**<br>Membutuhkan PyInstaller/Nuitka. Ukuran besar (35–90 MB) karena mengemas interpreter Python & runtime DLL. |
+| **Kecepatan Startup CLI** | **Instan (0 ms)**<br>Langsung dieksekusi CPU tanpa runtime loading. | **Instan (< 10 ms)**<br>Sangat cepat tanpa jeda ekstraksi. | **Ada Jeda (0.5 – 1.5 dtk)**<br>Perlu waktu ekstraksi file virtual ke folder `%TEMP%`. |
+| **Risiko False Positive Antivirus** | **Hampir 0% (Sangat Aman)**<br>Binary PE Windows murni. | **Sangat Rendah**<br>Sangat jarang dicurigai. | **Tinggi**<br>Sering dideteksi sebagai *false positive* oleh Windows Defender. |
+| **Ekosistem CLI & Terminal UX** | **Luar Biasa**<br>Crate `inquire`/`dialoguer` (interaktif), `indicatif` (spinner & progress bar halus), `clap` (argumen). | **Sangat Bagus**<br>`charmbracelet/huh` & `survey`. | **Sangat Bagus**<br>`rich` & `questionary`. |
+| **Manipulasi Subtitle & Network** | **Sangat Cepat & Presisi**<br>Type-safe parsing untuk tag `.ass`, crate `reqwest` untuk HTTP. | **Bagus & Mudah**<br>String parsing & package `net/http` bawaan. | **Sangat Kaya**<br>Library `pysubs2` siap pakai. |
+| **Waktu Kompilasi (Build)** | Relatif lebih lama (20–40 dtk saat pertama kali build dependency). | Sangat cepat (2–4 dtk). | Tidak perlu kompilasi saat dev (namun bundling PyInstaller lambat). |
+| **Kesiapan di Sistem Anda** | **Sudah Terinstal** (`rustc 1.98.1` & `cargo 1.98.1`). | **Sudah Terinstal** (`go 1.26.4`). | **Sudah Terinstal** (`python 3.13.13`). |
 
 ---
 
-### B. Apakah Bagus Jika Dikombinasikan (Golang + Python)?
+### B. Apakah Rust Lebih Recommended Dibandingkan Golang atau Python?
+
+**YA, Rust SANGAT RECOMMENDED!**
+Jika tujuan utama Anda adalah menghasilkan tool `.exe` portabel yang:
+1. **Paling Ringan & Efisien**: Binary hasil kompilasi Rust tidak memerlukan *Garbage Collector* (GC) seperti Go dan tidak membutuhkan runtime interpreter seperti Python.
+2. **Kualitas CLI Tingkat Tinggi**: Di ekosistem Rust, pustaka UI terminal seperti `inquire` (menu dropdown/pilihan interaktif dengan keyboard) dan `indicatif` (tampilan progress bar/spinner persentase yang sangat mulus) adalah standar industri modern yang sangat memuaskan pengguna.
+3. **Anti Crash & Type-Safe**: Sistem tipe data Rust menjamin tidak ada *null pointer exception* atau *data race*, sangat cocok untuk manipulasi teks subtitle yang kompleks dan pemrosesan stream video.
+
+---
+
+### C. Apakah Bisa / Bagus Dikombinasikan (Rust + Golang atau Rust + Python)?
 
 > [!CAUTION]
-> **Mengombinasikan Golang dan Python untuk aplikasi CLI ini adalah PILIHAN YANG BURUK.**
+> **SANGAT TIDAK DISARANKAN untuk Mengombinasikannya!**
 
-**Alasan mengapa TIDAK disarankan dikombinasikan:**
-1. **Ukuran File Membengkak Drastis**: Jika Go membundel Python embedded atau memanggil Python script, Anda harus menyertakan runtime Python utuh di dalam paket `.exe`.
-2. **Kerapuhan Jalur Eksekusi (Fragile IPC)**: Menjalankan Python dari Go melalui `os/exec` atau CGo menambah titik kegagalan (*point of failure*), masalah *path environment*, dan penanganan error antar-proses (*inter-process communication*).
-3. **Overhead Maintenance Ganda**: Anda harus merawat dua *codebase* berbeda (dependensi Go `go.mod` dan dependensi Python `requirements.txt`).
-4. **Prinsip CLI Tool**: Aplikasi utilitas video/subtitle idealnya bersifat *monolithic standalone*—mudah didistribusikan ke komputer mana pun tanpa syarat prasyarat instalasi apa pun.
+1. **Rust + Python**:
+   * Walaupun kombinasi ini populer di backend data science (seperti PyO3/Maturin), untuk aplikasi berformat `.exe` tunggal, kombinasi ini **menghancurkan keunggulan Rust**. Anda tetap harus mendistribusikan runtime Python di dalam `.exe`, sehingga ukurannya tetap bengkak dan tetap rentan deteksi antivirus.
+2. **Rust + Golang**:
+   * Menggabungkan Rust dan Go melalui FFI / Cgo adalah bentuk **over-engineering**. Keduanya adalah bahasa *systems programming* yang sama-sama mampu menyelesaikan 100% tugas aplikasi ini (eksekusi mkvmerge, parsing text, HTTP upload, terminal UI) secara mandiri. Menggabungkan keduanya hanya menambah kerumitan kompilasi lintas ABI tanpa manfaat nyata.
+
+**Kesimpulan:** Pilihlah **100% Pure Rust** atau **100% Pure Golang**. Jangan dibuat *hybrid*.
+
 
 ---
 
