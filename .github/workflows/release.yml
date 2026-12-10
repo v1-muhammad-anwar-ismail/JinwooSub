@@ -37,7 +37,7 @@ jobs:
           Copy-Item .env.example $stage/
           Copy-Item README.md $stage/
           New-Item -ItemType Directory -Force -Path artifacts | Out-Null
-          Compress-Archive -Path "$stage\*" -DestinationPath "artifacts/JinwooSub-windows-x86_64.zip" -Force
+          Compress-Archive -Path "$stage\*" -DestinationPath "artifacts/JinwooSub-Suite-windows-x86_64.zip" -Force
           Copy-Item target\release\JinwooExtractSub.exe artifacts/JinwooExtractSub-windows-x86_64.exe
           Copy-Item target\release\JinwooCombine.exe artifacts/JinwooCombine-windows-x86_64.exe
           Copy-Item target\release\JinwooLabel.exe artifacts/JinwooLabel-windows-x86_64.exe
@@ -66,9 +66,11 @@ jobs:
           for bin in JinwooExtractSub JinwooCombine JinwooLabel JinwooSub; do
             cp "target/release/$bin" "dist/linux/$bin"
             chmod +x "dist/linux/$bin"
+            cp "target/release/$bin" "artifacts/${bin}-linux-x86_64"
+            chmod +x "artifacts/${bin}-linux-x86_64"
           done
           cp .env.example README.md dist/linux/
-          tar -czf artifacts/JinwooSub-linux-x86_64.tar.gz -C dist/linux .
+          tar -czf artifacts/JinwooSub-Suite-linux-x86_64.tar.gz -C dist/linux .
 
       - name: Upload Linux Artifacts
         uses: actions/upload-artifact@v4
@@ -115,9 +117,9 @@ jobs:
           body: |
             ## JinwooSub Suite — Windows & Linux Release
 
-            ### Paket Unduhan
-            - **Windows (`x86_64`)**: `JinwooSub-windows-x86_64.zip` (atau unduh binary `.exe` satuan di bawah)
-            - **Linux (`x86_64`, Ubuntu 22.04+ / Arch / CachyOS / Fedora / Debian 12+)**: `JinwooSub-linux-x86_64.tar.gz`
+            ### Paket Unduhan Lengkap (Semua 4 Aplikasi: JinwooExtractSub, JinwooCombine, JinwooLabel, JinwooSub)
+            - **Windows (`x86_64`)**: `JinwooSub-Suite-windows-x86_64.zip` (atau unduh binary satuan `*-windows-x86_64.exe` di bawah)
+            - **Linux (`x86_64`, Ubuntu 22.04+ / Arch / CachyOS / Fedora / Debian 12+)**: `JinwooSub-Suite-linux-x86_64.tar.gz` (atau unduh binary satuan `*-linux-x86_64` di bawah, lalu jalankan `chmod +x <nama-file>`)
 
             ### Dependensi Eksternal Saat Dijalankan
             - **Wajib**: `mkvtoolnix` (`mkvmerge`, `mkvextract`)
