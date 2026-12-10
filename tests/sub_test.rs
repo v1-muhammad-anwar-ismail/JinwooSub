@@ -2670,6 +2670,391 @@ fn test_file_dialog_filter_parsing() {
     );
 }
 
+#[test]
+fn test_dubtitle_selection_and_ja_first_audio_order() {
+    use jinwoosub::mkv::{
+        build_label_track_order, build_mux_track_order, is_dubtitle_track,
+        resolve_ass_track_title_label, resolve_labeled_track_name, select_default_audio_id,
+        select_default_subtitle_id_for_label, select_default_subtitle_id_for_label_with_audio,
+    };
+    use jinwoosub::types::{MkvTrack, MkvTrackProperties};
+    use std::collections::HashMap;
+
+    let vid = MkvTrack {
+        id: 0,
+        track_type: "video".to_string(),
+        codec: "AVC".to_string(),
+        properties: MkvTrackProperties::default(),
+    };
+    let aud_en = MkvTrack {
+        id: 1,
+        track_type: "audio".to_string(),
+        codec: "AAC".to_string(),
+        properties: MkvTrackProperties {
+            language: "eng".to_string(),
+            language_ietf: "en".to_string(),
+            default_track: true,
+            ..Default::default()
+        },
+    };
+    let aud_ja = MkvTrack {
+        id: 2,
+        track_type: "audio".to_string(),
+        codec: "AAC".to_string(),
+        properties: MkvTrackProperties {
+            language: "jpn".to_string(),
+            language_ietf: "ja".to_string(),
+            ..Default::default()
+        },
+    };
+    let aud_id = MkvTrack {
+        id: 3,
+        track_type: "audio".to_string(),
+        codec: "AAC".to_string(),
+        properties: MkvTrackProperties {
+            language: "ind".to_string(),
+            language_ietf: "id".to_string(),
+            ..Default::default()
+        },
+    };
+
+    let sub_en = MkvTrack {
+        id: 10,
+        track_type: "subtitles".to_string(),
+        codec: "SubRip/SRT".to_string(),
+        properties: MkvTrackProperties {
+            language: "eng".to_string(),
+            language_ietf: "en".to_string(),
+            default_track: true,
+            ..Default::default()
+        },
+    };
+    let sub_id_norm = MkvTrack {
+        id: 11,
+        track_type: "subtitles".to_string(),
+        codec: "SubRip/SRT".to_string(),
+        properties: MkvTrackProperties {
+            language: "ind".to_string(),
+            language_ietf: "id".to_string(),
+            ..Default::default()
+        },
+    };
+    let sub_id_forced = MkvTrack {
+        id: 12,
+        track_type: "subtitles".to_string(),
+        codec: "SubRip/SRT".to_string(),
+        properties: MkvTrackProperties {
+            language: "ind".to_string(),
+            language_ietf: "id".to_string(),
+            track_name: "Forced".to_string(),
+            forced_track: true,
+            ..Default::default()
+        },
+    };
+    let sub_id_dub = MkvTrack {
+        id: 13,
+        track_type: "subtitles".to_string(),
+        codec: "SubRip/SRT".to_string(),
+        properties: MkvTrackProperties {
+            language: "ind".to_string(),
+            language_ietf: "id".to_string(),
+            track_name: "Dubtitle".to_string(),
+            ..Default::default()
+        },
+    };
+    let sub_pt_dub = MkvTrack {
+        id: 14,
+        track_type: "subtitles".to_string(),
+        codec: "SubRip/SRT".to_string(),
+        properties: MkvTrackProperties {
+            language: "por".to_string(),
+            language_ietf: "pt-BR".to_string(),
+            track_name: "Brazil | Dubtitle".to_string(),
+            ..Default::default()
+        },
+    };
+
+    let vids = vec![&vid];
+    let auds = vec![&aud_en, &aud_ja, &aud_id];
+    let subs = vec![&sub_en, &sub_id_norm, &sub_id_forced, &sub_id_dub, &sub_pt_dub];
+
+    // Default Audio harus ID [id=3], namun track order harus tetap meletakkan Audio Japanese [id=2] di bawah Video [id=0]
+    let def_aud = select_default_audio_id(&auds);
+    assert_eq!(def_aud, Some(3));
+    let mux_order = build_mux_track_order(&vids, &auds, def_aud, &subs, &[], 1);
+    assert_eq!(mux_order, "0:0,0:2,0:3,0:1,0:10,0:11,0:12,0:13,0:14,1:0");
+
+    let rep_map = HashMap::from([(10, 1), (11, 2), (12, 3), (13, 4), (14, 5)]);
+    let lbl_order = build_label_track_order(&vids, &auds, def_aud, &subs, &rep_map);
+    assert_eq!(lbl_order, "0:0,0:2,0:3,0:1,1:0,2:0,3:0,4:0,5:0");
+
+    // Dubtitle detection & labeling
+    assert!(is_dubtitle_track(&sub_id_dub));
+    assert!(is_dubtitle_track(&sub_pt_dub));
+    assert!(!is_dubtitle_track(&sub_id_norm));
+    assert_eq!(resolve_labeled_track_name(None, &sub_id_norm), "Bahasa Indonesia");
+    assert_eq!(resolve_labeled_track_name(None, &sub_id_forced), "Forced");
+    assert_eq!(resolve_labeled_track_name(None, &sub_id_dub), "Dubtitle");
+    assert_eq!(resolve_labeled_track_name(None, &sub_pt_dub), "Dubtitle");
+    assert_eq!(
+        resolve_ass_track_title_label(None, &sub_id_dub, "Dubtitle"),
+        "Bahasa Indonesia (Dubtitle)"
+    );
+    assert_eq!(
+        resolve_ass_track_title_label(None, &sub_pt_dub, "Dubtitle"),
+        "Portuguese (Brazil) (Dubtitle)"
+    );
+
+    // Saat audio default = Indonesian -> pilih Dubtitle (13); saat bukan audio Indonesian -> pilih ID normal (11)
+    assert_eq!(select_default_subtitle_id_for_label_with_audio(&subs, true), Some(13));
+    assert_eq!(select_default_subtitle_id_for_label_with_audio(&subs, false), Some(11));
+    assert_eq!(select_default_subtitle_id_for_label(&subs), Some(11));
+}
+
+#[test]
+fn test_label_real_ramparts_dubtitle_track_planning() {
+    use jinwoosub::ass::JinwooBrandMode;
+    use jinwoosub::mkv::{
+        build_ass_options_for_track, build_label_track_order, find_tool, inspect_all_tracks,
+        is_indonesian_language, resolve_ass_track_title_label, resolve_labeled_track_name,
+        select_default_audio_id, select_default_subtitle_id_for_label_with_audio,
+    };
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    let sample_mkv = Path::new(
+        "test_assets/The.Ramparts.of.Ice.S02E11.Weekend.1080p.NF.WEB-DL.MULTi.AAC2.0.H.264.MSubs-ToonsHub.mkv",
+    );
+    let mkvmerge = match find_tool("mkvmerge") {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    if !sample_mkv.exists() {
+        return;
+    }
+
+    let all_tracks = inspect_all_tracks(&mkvmerge, sample_mkv).unwrap();
+    let vids: Vec<_> = all_tracks.iter().filter(|t| t.track_type == "video").collect();
+    let auds: Vec<_> = all_tracks.iter().filter(|t| t.track_type == "audio").collect();
+    let subs: Vec<_> = all_tracks.iter().filter(|t| t.track_type == "subtitles").collect();
+
+    // Audio ID 9 (ind) harus jadi Default, tetapi Track ID 1 (jpn) tetap tepat di bawah Video Track ID 0!
+    let def_aud_id = select_default_audio_id(&auds);
+    assert_eq!(def_aud_id, Some(9));
+    let def_aud_is_id = def_aud_id
+        .and_then(|id| auds.iter().find(|a| a.id == id).copied())
+        .map(is_indonesian_language)
+        .unwrap_or(false);
+    assert!(def_aud_is_id);
+
+    assert_eq!(resolve_labeled_track_name(Some(&mkvmerge), auds[0]), "Japanese");
+    assert_eq!(
+        resolve_labeled_track_name(Some(&mkvmerge), auds.iter().find(|a| a.id == 9).unwrap()),
+        "Bahasa Indonesia"
+    );
+
+    let order = build_label_track_order(&vids, &auds, def_aud_id, &subs, &HashMap::new());
+    assert!(
+        order.starts_with("0:0,0:1,0:9,0:2,"),
+        "Urutan harus Video(0) -> Audio Japanese(1) -> Audio Indonesian Default(9) -> lainnya, aktual: {}",
+        &order[..order.len().min(32)]
+    );
+
+    // Subtitle Default harus Sub ID 51 (ind Dubtitle), bukan ID 49 (ind biasa) atau ID 19 (eng)
+    assert_eq!(
+        select_default_subtitle_id_for_label_with_audio(&subs, def_aud_is_id),
+        Some(51)
+    );
+
+    let sub_49 = subs.iter().find(|s| s.id == 49).unwrap();
+    let sub_50 = subs.iter().find(|s| s.id == 50).unwrap();
+    let sub_51 = subs.iter().find(|s| s.id == 51).unwrap();
+    let sub_67 = subs.iter().find(|s| s.id == 67).unwrap();
+
+    assert_eq!(resolve_labeled_track_name(Some(&mkvmerge), sub_49), "Bahasa Indonesia");
+    assert_eq!(resolve_labeled_track_name(Some(&mkvmerge), sub_50), "Forced");
+    assert_eq!(resolve_labeled_track_name(Some(&mkvmerge), sub_51), "Dubtitle");
+    assert_eq!(resolve_labeled_track_name(Some(&mkvmerge), sub_67), "Dubtitle");
+
+    assert_eq!(
+        resolve_ass_track_title_label(Some(&mkvmerge), sub_51, "Dubtitle"),
+        "Bahasa Indonesia (Dubtitle)"
+    );
+    assert_eq!(
+        resolve_ass_track_title_label(Some(&mkvmerge), sub_67, "Dubtitle"),
+        "Portuguese (Brazil) (Dubtitle)"
+    );
+    let opts_51 = build_ass_options_for_track(&mkvmerge, sub_51, "Dubtitle");
+    assert_eq!(opts_51.brand_mode, JinwooBrandMode::Indonesian);
+    assert_eq!(opts_51.title, "Bahasa Indonesia (Dubtitle) - JinwooStream");
+}
+
+#[test]
+fn test_e2e_label_indonesian_audio_keeps_ja_first_and_selects_dubtitle_default() {
+    use jinwoosub::mkv::{
+        extract_track, find_tool, inspect_all_tracks, is_indonesian_language, mux_label_video,
+        prepare_branded_ass_tracks_for_subset, select_default_audio_id,
+        select_default_subtitle_id_for_label_with_audio,
+    };
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+
+    let ffmpeg = match find_tool("ffmpeg") {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    let mkvmerge = match find_tool("mkvmerge") {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    let mkvextract = match find_tool("mkvextract") {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+
+    let tmp = Path::new("temp_sub").join("test_e2e_label_dubtitle");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let s_en = tmp.join("en.srt");
+    let s_id = tmp.join("id.srt");
+    let s_id_forced = tmp.join("id_forced.srt");
+    let s_id_dub = tmp.join("id_dub.srt");
+    let s_pt_dub = tmp.join("pt_dub.srt");
+    fs::write(&s_en, "1\n00:00:01,000 --> 00:00:03,000\nHello world\n").unwrap();
+    fs::write(&s_id, "1\n00:00:01,000 --> 00:00:03,000\nHalo dunia\n").unwrap();
+    fs::write(&s_id_forced, "1\n00:00:01,000 --> 00:00:03,000\nTULISAN LAYAR\n").unwrap();
+    fs::write(&s_id_dub, "1\n00:00:01,000 --> 00:00:03,000\nHalo semuanya (versi dub)!\n").unwrap();
+    fs::write(&s_pt_dub, "1\n00:00:01,000 --> 00:00:03,000\nOla pessoal!\n").unwrap();
+
+    // Audio input sengaja [eng, jpn(default), ind] dan Sub [eng(default), ind, ind(Forced), ind(Dubtitle), por(Dubtitle)]
+    let raw_mkv = tmp.join("raw_ramparts_sim.mkv");
+    let ok = Command::new(&ffmpeg)
+        .args([
+            "-y", "-f", "lavfi", "-i", "color=c=black:s=320x180:d=2",
+            "-f", "lavfi", "-i", "anullsrc=d=2",
+            "-f", "lavfi", "-i", "anullsrc=d=2",
+            "-f", "lavfi", "-i", "anullsrc=d=2",
+            "-i", s_en.to_str().unwrap(),
+            "-i", s_id.to_str().unwrap(),
+            "-i", s_id_forced.to_str().unwrap(),
+            "-i", s_id_dub.to_str().unwrap(),
+            "-i", s_pt_dub.to_str().unwrap(),
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:a",
+            "-map", "4:s", "-map", "5:s", "-map", "6:s", "-map", "7:s", "-map", "8:s",
+            "-metadata:s:v:0", "title=ToonsHub",
+            "-metadata:s:a:0", "language=eng",
+            "-metadata:s:a:1", "language=jpn", "-disposition:a:1", "default",
+            "-metadata:s:a:2", "language=ind",
+            "-metadata:s:s:0", "language=eng", "-disposition:s:0", "default",
+            "-metadata:s:s:1", "language=ind", "-disposition:s:1", "0",
+            "-metadata:s:s:2", "language=ind", "-metadata:s:s:2", "title=Forced", "-disposition:s:2", "forced",
+            "-metadata:s:s:3", "language=ind", "-metadata:s:s:3", "title=Dubtitle", "-disposition:s:3", "0",
+            "-metadata:s:s:4", "language=por", "-metadata:s:s:4", "title=Brazil | Dubtitle", "-disposition:s:4", "0",
+            "-c:v", "libx264", "-c:a", "aac", "-c:s", "srt",
+            raw_mkv.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "ffmpeg failed: {}", String::from_utf8_lossy(&ok.stderr));
+
+    // Set IETF pt-BR agar identik dengan rilis ToonsHub
+    let prep_mkv = tmp.join("prep_ramparts_sim.mkv");
+    let prep_ok = Command::new(&mkvmerge)
+        .args([
+            "-o", prep_mkv.to_str().unwrap(),
+            "--language", "8:pt-BR",
+            raw_mkv.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(prep_ok.status.success());
+
+    let tracks = inspect_all_tracks(&mkvmerge, &prep_mkv).unwrap();
+    let auds: Vec<_> = tracks.iter().filter(|t| t.track_type == "audio").collect();
+    let subs: Vec<_> = tracks.iter().filter(|t| t.track_type == "subtitles").collect();
+
+    let def_aud_id = select_default_audio_id(&auds);
+    let def_aud_is_id = def_aud_id
+        .and_then(|id| auds.iter().find(|a| a.id == id).copied())
+        .map(is_indonesian_language)
+        .unwrap_or(false);
+    assert!(def_aud_is_id);
+
+    let def_sub_id = select_default_subtitle_id_for_label_with_audio(&subs, def_aud_is_id);
+    assert_eq!(def_sub_id, Some(7)); // sub_id_dub
+
+    let replaced = prepare_branded_ass_tracks_for_subset(
+        &mkvmerge,
+        &mkvextract,
+        &prep_mkv,
+        &subs,
+        def_sub_id,
+        &tmp,
+        "dub",
+        false,
+        |_, _| {},
+    )
+    .unwrap();
+
+    let out_mkv = tmp.join("JinwooStream_Ramparts_Labeled.mkv");
+    mux_label_video(&mkvmerge, &prep_mkv, &replaced, None, &out_mkv).unwrap();
+
+    let final_tracks = inspect_all_tracks(&mkvmerge, &out_mkv).unwrap();
+    assert_eq!(final_tracks[0].track_type, "video");
+    assert_eq!(final_tracks[0].properties.track_name, "JinwooStream");
+
+    // Audio [ja] HARUS berada tepat di bawah Video meski Default=No, diikuti Audio [id] dengan Default=Yes!
+    assert_eq!(final_tracks[1].track_type, "audio");
+    assert_eq!(final_tracks[1].properties.language, "jpn");
+    assert_eq!(final_tracks[1].properties.track_name, "Japanese");
+    assert!(!final_tracks[1].properties.default_track);
+
+    assert_eq!(final_tracks[2].track_type, "audio");
+    assert_eq!(final_tracks[2].properties.language, "ind");
+    assert_eq!(final_tracks[2].properties.track_name, "Bahasa Indonesia");
+    assert!(final_tracks[2].properties.default_track);
+
+    assert_eq!(final_tracks[3].track_type, "audio");
+    assert_eq!(final_tracks[3].properties.language, "eng");
+    assert!(!final_tracks[3].properties.default_track);
+
+    // Subtitle check: hanya Indonesian Dubtitle yang Default=Yes
+    assert_eq!(final_tracks[4].properties.track_name, "English");
+    assert!(!final_tracks[4].properties.default_track);
+
+    assert_eq!(final_tracks[5].properties.track_name, "Bahasa Indonesia");
+    assert!(!final_tracks[5].properties.default_track);
+
+    assert_eq!(final_tracks[6].properties.track_name, "Forced");
+    assert!(final_tracks[6].properties.forced_track);
+    assert!(!final_tracks[6].properties.default_track);
+
+    assert_eq!(final_tracks[7].properties.track_name, "Dubtitle");
+    assert_eq!(final_tracks[7].properties.language, "ind");
+    assert!(final_tracks[7].properties.default_track);
+
+    assert_eq!(final_tracks[8].properties.track_name, "Dubtitle");
+    assert_eq!(final_tracks[8].properties.language_ietf, "pt-BR");
+    assert!(!final_tracks[8].properties.default_track);
+
+    // Ekstrak kembali Dubtitle ID & pt-BR untuk verifikasi isi ASS Title + Branding JinwooStream
+    let ext_id_dub = tmp.join("verify_id_dub.ass");
+    extract_track(&mkvextract, &out_mkv, final_tracks[7].id, &ext_id_dub).unwrap();
+    let id_dub_ass = fs::read_to_string(&ext_id_dub).unwrap();
+    assert!(id_dub_ass.contains("Title: Bahasa Indonesia (Dubtitle) - JinwooStream"));
+    assert!(id_dub_ass.contains("Terjemahan Bahasa Indonesia\\NJINWOOSTREAM"));
+
+    let ext_pt_dub = tmp.join("verify_pt_dub.ass");
+    extract_track(&mkvextract, &out_mkv, final_tracks[8].id, &ext_pt_dub).unwrap();
+    let pt_dub_ass = fs::read_to_string(&ext_pt_dub).unwrap();
+    assert!(pt_dub_ass.contains("Title: Portuguese (Brazil) (Dubtitle) - JinwooStream"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+
 
 
 

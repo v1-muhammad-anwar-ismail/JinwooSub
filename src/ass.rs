@@ -332,8 +332,18 @@ pub struct JinwooAssOptions {
 
 impl JinwooAssOptions {
     pub fn indonesian() -> Self {
+        Self::indonesian_with_label("Bahasa Indonesia")
+    }
+
+    pub fn indonesian_with_label(label: &str) -> Self {
+        let clean = label.trim();
+        let title = if clean.is_empty() {
+            "JinwooStream".to_string()
+        } else {
+            format!("{} - JinwooStream", clean)
+        };
         Self {
-            title: "Bahasa Indonesia - JinwooStream".to_string(),
+            title,
             brand_mode: JinwooBrandMode::Indonesian,
         }
     }

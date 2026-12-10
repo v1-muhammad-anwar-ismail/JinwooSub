@@ -1356,21 +1356,38 @@ fn append_video_and_audio_order(
         order.push(format!("0:{}", v.id));
     }
 
-    // 2. Trek audio default (atau [ja]) tepat setelah video untuk kemudahan HandBrake
+    // 2. Trek audio Bahasa Jepang [ja] selalu ditempatkan tepat di bawah trek Video (untuk kemudahan HandBrake & konsistensi encoder),
+    //    termasuk ketika trek audio Default bernilai bahasa lain (mis. Bahasa Indonesia [id]).
+    let mut pushed_audio_ids: Vec<u64> = Vec::with_capacity(audio_tracks.len());
     if let Some(def_id) = default_audio_id {
-        if audio_tracks.iter().any(|a| a.id == def_id) {
+        if audio_tracks
+            .iter()
+            .any(|a| a.id == def_id && is_japanese_language(a))
+        {
             order.push(format!("0:{}", def_id));
-        }
-    }
-    // Pastikan trek [ja] lainnya berada di atas bahasa lain bila default-nya misal [id]
-    for a in audio_tracks {
-        if Some(a.id) != default_audio_id && is_japanese_language(a) {
-            order.push(format!("0:{}", a.id));
+            pushed_audio_ids.push(def_id);
         }
     }
     for a in audio_tracks {
-        if Some(a.id) != default_audio_id && !is_japanese_language(a) {
+        if is_japanese_language(a) && !pushed_audio_ids.contains(&a.id) {
             order.push(format!("0:{}", a.id));
+            pushed_audio_ids.push(a.id);
+        }
+    }
+
+    // 3. Jika trek audio Default bukan [ja] (mis. Bahasa Indonesia [id]), letakkan tepat setelah trek audio Japanese
+    if let Some(def_id) = default_audio_id {
+        if !pushed_audio_ids.contains(&def_id) && audio_tracks.iter().any(|a| a.id == def_id) {
+            order.push(format!("0:{}", def_id));
+            pushed_audio_ids.push(def_id);
+        }
+    }
+
+    // 4. Seluruh trek audio lainnya mempertahankan urutan asli
+    for a in audio_tracks {
+        if !pushed_audio_ids.contains(&a.id) {
+            order.push(format!("0:{}", a.id));
+            pushed_audio_ids.push(a.id);
         }
     }
 }
@@ -1415,6 +1432,15 @@ pub fn is_sdh_track(track: &MkvTrack) -> bool {
     re.is_match(&track.properties.track_name)
 }
 
+/// Memeriksa apakah trek subtitle memiliki label/penanda Dubtitle (subtitle mengikuti dialog audio dubbing)
+pub fn is_dubtitle_track(track: &MkvTrack) -> bool {
+    static DUBTITLE_RE: OnceLock<Regex> = OnceLock::new();
+    let re = DUBTITLE_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:dubtitles?|dub[\s_-]?sub(?:s|title|titles)?|dub)\b").unwrap()
+    });
+    re.is_match(&track.properties.track_name)
+}
+
 fn is_signs_songs_track(track_name: &str) -> bool {
     let name = track_name.trim().to_lowercase();
     if name.is_empty() {
@@ -1429,7 +1455,7 @@ fn is_signs_songs_track(track_name: &str) -> bool {
 
 /// Menentukan nama trek MKV standar JinwooStream secara seragam berdasarkan ID bahasa MKV:
 /// - Track Audio & Subtitle selalu dinamai sesuai kode bahasanya (menghapus label grup fansub/source seperti `Himejoshi · NF`, `SweetSub`, `Kaleido-subs`, `[Judas]`, dll.)
-/// - Untuk track subtitle khusus yang berflag/bertipe teknis (`Forced`, `SDH`, `Signs/Songs`), penanda peran dipertahankan bersih tanpa nama grup.
+/// - Untuk track subtitle khusus yang berflag/bertipe teknis (`Forced`, `SDH`, `Dubtitle`, `Signs/Songs`), penanda peran dipertahankan bersih tanpa nama grup.
 pub fn resolve_labeled_track_name(mkvmerge_path: Option<&Path>, track: &MkvTrack) -> String {
     if track.track_type.eq_ignore_ascii_case("audio") {
         return get_track_language_display_name(mkvmerge_path, &track.properties);
@@ -1441,6 +1467,9 @@ pub fn resolve_labeled_track_name(mkvmerge_path: Option<&Path>, track: &MkvTrack
         }
         if is_sdh_track(track) {
             return "SDH".to_string();
+        }
+        if is_dubtitle_track(track) {
+            return "Dubtitle".to_string();
         }
         if is_signs_songs_track(&track.properties.track_name) {
             return "Signs/Songs".to_string();
@@ -1463,6 +1492,15 @@ pub fn resolve_ass_track_title_label(
     if is_indonesian_language(track) || is_kuramanime_track(track) {
         if track.properties.forced_track && mkv_track_name.trim().eq_ignore_ascii_case("forced") {
             return "Bahasa Indonesia (Forced)".to_string();
+        }
+        if is_dubtitle_track(track) {
+            return "Bahasa Indonesia (Dubtitle)".to_string();
+        }
+        if is_sdh_track(track) {
+            return "Bahasa Indonesia (SDH)".to_string();
+        }
+        if is_signs_songs_track(&track.properties.track_name) {
+            return "Bahasa Indonesia (Signs/Songs)".to_string();
         }
         return "Bahasa Indonesia".to_string();
     }
@@ -1502,27 +1540,62 @@ pub fn resolve_effective_subtitle_language(track: &MkvTrack) -> String {
     "und".to_string()
 }
 
-/// Memilih satu Track ID subtitle yang berhak mendapatkan `default=yes` pada JinwooLabel
-/// (Prioritas: Bahasa Indonesia non-forced -> Indonesia lain -> Default asli / English murni -> Pertama)
-pub fn select_default_subtitle_id_for_label(sub_tracks: &[&MkvTrack]) -> Option<u64> {
+fn select_indonesian_default_candidate(
+    sub_tracks: &[&MkvTrack],
+    prefer_dubtitle: bool,
+    allow_forced: bool,
+) -> Option<u64> {
+    let is_id = |t: &&MkvTrack| is_indonesian_language(t) || is_kuramanime_track(t);
+
+    if prefer_dubtitle {
+        if let Some(t) = sub_tracks
+            .iter()
+            .find(|t| is_id(t) && !t.properties.forced_track && is_dubtitle_track(t))
+        {
+            return Some(t.id);
+        }
+    }
+
     if let Some(t) = sub_tracks.iter().find(|t| {
-        (is_indonesian_language(t) || is_kuramanime_track(t))
+        is_id(t)
             && !t.properties.forced_track
+            && !is_dubtitle_track(t)
             && !is_non_dialogue_keyword(&t.properties.track_name)
     }) {
         return Some(t.id);
     }
+
     if let Some(t) = sub_tracks
         .iter()
-        .find(|t| (is_indonesian_language(t) || is_kuramanime_track(t)) && !t.properties.forced_track)
+        .find(|t| is_id(t) && !t.properties.forced_track && is_dubtitle_track(t))
     {
         return Some(t.id);
     }
+
     if let Some(t) = sub_tracks
         .iter()
-        .find(|t| is_indonesian_language(t) || is_kuramanime_track(t))
+        .find(|t| is_id(t) && !t.properties.forced_track)
     {
         return Some(t.id);
+    }
+
+    if allow_forced {
+        return sub_tracks.iter().find(|t| is_id(t)).map(|t| t.id);
+    }
+
+    None
+}
+
+/// Memilih satu Track ID subtitle yang berhak mendapatkan `default=yes` pada JinwooLabel
+/// (Saat Audio Default adalah Bahasa Indonesia, prioritas #1 adalah sub Indonesia bertipe Dubtitle non-forced)
+pub fn select_default_subtitle_id_for_label_with_audio(
+    sub_tracks: &[&MkvTrack],
+    default_audio_is_indonesian: bool,
+) -> Option<u64> {
+    if let Some(id) =
+        select_indonesian_default_candidate(sub_tracks, default_audio_is_indonesian, true)
+    {
+        return Some(id);
     }
     if let Some(t) = sub_tracks
         .iter()
@@ -1537,6 +1610,12 @@ pub fn select_default_subtitle_id_for_label(sub_tracks: &[&MkvTrack]) -> Option<
         return Some(t.id);
     }
     sub_tracks.first().map(|t| t.id)
+}
+
+/// Memilih satu Track ID subtitle yang berhak mendapatkan `default=yes` pada JinwooLabel
+/// (Prioritas: Bahasa Indonesia non-forced -> Indonesia lain -> Default asli / English murni -> Pertama)
+pub fn select_default_subtitle_id_for_label(sub_tracks: &[&MkvTrack]) -> Option<u64> {
+    select_default_subtitle_id_for_label_with_audio(sub_tracks, false)
 }
 
 /// Mengekstrak banyak trek subtitle sekaligus dalam satu eksekusi `mkvextract tracks`
@@ -1633,7 +1712,7 @@ pub fn build_ass_options_for_track(
     if track.properties.forced_track {
         crate::ass::JinwooAssOptions::style_only(&title_label)
     } else if is_indonesian_language(track) || is_kuramanime_track(track) {
-        crate::ass::JinwooAssOptions::indonesian()
+        crate::ass::JinwooAssOptions::indonesian_with_label(&title_label)
     } else {
         crate::ass::JinwooAssOptions::international(&title_label)
     }
@@ -2199,20 +2278,8 @@ pub fn mux_label_video(
     execute_mkvmerge_with_progress(&mut cmd, &actual_mux_out, output_mkv, is_in_place)
 }
 
-fn select_default_indonesian_only(tracks: &[&MkvTrack]) -> Option<u64> {
-    tracks
-        .iter()
-        .find(|t| {
-            (is_indonesian_language(t) || is_kuramanime_track(t))
-                && !t.properties.forced_track
-                && !is_non_dialogue_keyword(&t.properties.track_name)
-        })
-        .or_else(|| {
-            tracks.iter().find(|t| {
-                (is_indonesian_language(t) || is_kuramanime_track(t)) && !t.properties.forced_track
-            })
-        })
-        .map(|t| t.id)
+fn select_default_indonesian_only(tracks: &[&MkvTrack], prefer_dubtitle: bool) -> Option<u64> {
+    select_indonesian_default_candidate(tracks, prefer_dubtitle, false)
 }
 
 /// Sama seperti `mux_combine_video`, dengan opsi mengecualikan ID trek subtitle tertentu pada `target_mkv`
@@ -2283,19 +2350,28 @@ pub fn mux_combine_video_with_config(
         .collect();
 
     let default_audio_id = select_default_audio_id(&audio_tracks);
+    let default_audio_is_indonesian = default_audio_id
+        .and_then(|id| audio_tracks.iter().find(|a| a.id == id).copied())
+        .map(is_indonesian_language)
+        .unwrap_or(false);
     let extra_refs: Vec<&MkvTrack> = extra_source_subs.iter().collect();
 
     // Tentukan status Default:
     // - Jika sub baru Bahasa Indonesia (non-forced) -> selalu Default=Yes
     // - Jika target/ekstra masih mempertahankan Bahasa Indonesia non-forced -> Indonesia tetap Default=Yes, sub baru Default=No
+    //   (Jika Audio Default Bahasa Indonesia, prioritas #1 tetap sub Indonesia bertipe Dubtitle!)
     // - Jika target BELUM memiliki Bahasa Indonesia (mis. target hanya PGS .sup, menambah English .ass) -> sub baru Default=Yes!
     let new_is_indonesian = is_indonesian_code(&config.language_code);
     let (new_sub_is_default, kept_default_target_id, kept_default_extra_id) =
         if new_is_indonesian && !config.is_forced {
             (true, None, None)
-        } else if let Some(tid) = select_default_indonesian_only(&subtitle_tracks) {
+        } else if let Some(tid) =
+            select_default_indonesian_only(&subtitle_tracks, default_audio_is_indonesian)
+        {
             (false, Some(tid), None)
-        } else if let Some(eid) = select_default_indonesian_only(&extra_refs) {
+        } else if let Some(eid) =
+            select_default_indonesian_only(&extra_refs, default_audio_is_indonesian)
+        {
             (false, None, Some(eid))
         } else if !config.is_forced {
             (true, None, None)
@@ -2398,9 +2474,16 @@ pub fn mux_combine_video_with_config(
         let aud_name = aud
             .map(|a| resolve_labeled_track_name(Some(mkvmerge_bin), a))
             .unwrap_or_default();
+        let has_ja_audio = audio_tracks.iter().any(|t| is_japanese_language(t));
+        let aud_is_ja = aud.map(|a| is_japanese_language(a)).unwrap_or(false);
+        let pos_note = if aud_is_ja || !has_ja_audio {
+            "dipindah tepat di bawah Video"
+        } else {
+            "dipindah setelah Audio Japanese"
+        };
         ui::print_info(&format!(
-            "- Trek Audio Default terpilih: Track ID {} ({}) [Default: Ya, dipindah tepat di bawah Video]",
-            aud_id, aud_name
+            "- Trek Audio Default terpilih: Track ID {} ({}) [Default: Ya, {}]",
+            aud_id, aud_name, pos_note
         ));
     }
     for a in &audio_tracks {

@@ -59,13 +59,18 @@ fn print_track_plan_summary(
         }
     }
 
+    let has_ja_audio = audio_tracks.iter().any(|t| mkv::is_japanese_language(t));
     for a in audio_tracks {
         let name = mkv::resolve_labeled_track_name(Some(mkvmerge_bin), a);
         let is_def = Some(a.id) == default_audio_id;
         let def_str = if is_def {
-            "Ya, dipindah tepat di bawah Video"
+            if mkv::is_japanese_language(a) || !has_ja_audio {
+                "Ya, dipindah tepat di bawah Video"
+            } else {
+                "Ya (dipindah setelah Audio Japanese)"
+            }
         } else if mkv::is_japanese_language(a) {
-            "Tidak (di atas audio non-JA)"
+            "Tidak (dipindah tepat di bawah Video)"
         } else {
             "Tidak"
         };
@@ -117,9 +122,15 @@ fn print_track_plan_summary(
         } else if s.properties.forced_track {
             "ASS Style Only (Forced)"
         } else if mkv::is_indonesian_language(s) || mkv::is_kuramanime_track(s) {
-            "ASS Style + Branding ID"
+            if mkv::is_dubtitle_track(s) {
+                "ASS Style + Branding ID (Dubtitle)"
+            } else {
+                "ASS Style + Branding ID"
+            }
         } else if mkv::is_sdh_track(s) {
             "ASS Style + Branding Global (SDH)"
+        } else if mkv::is_dubtitle_track(s) {
+            "ASS Style + Branding Global (Dubtitle)"
         } else {
             "ASS Style + Branding Global"
         };
@@ -187,7 +198,12 @@ fn process_single_video(
     }
 
     let default_audio_id = mkv::select_default_audio_id(&audio_tracks);
-    let default_sub_id = mkv::select_default_subtitle_id_for_label(&sub_tracks);
+    let default_audio_is_id = default_audio_id
+        .and_then(|id| audio_tracks.iter().find(|a| a.id == id).copied())
+        .map(mkv::is_indonesian_language)
+        .unwrap_or(false);
+    let default_sub_id =
+        mkv::select_default_subtitle_id_for_label_with_audio(&sub_tracks, default_audio_is_id);
 
     println!();
     print_track_plan_summary(
@@ -198,6 +214,19 @@ fn process_single_video(
         &sub_tracks,
         default_sub_id,
     );
+
+    if default_audio_is_id {
+        if let Some(def_sid) = default_sub_id {
+            if let Some(def_sub) = sub_tracks.iter().find(|s| s.id == def_sid) {
+                if mkv::is_dubtitle_track(def_sub) {
+                    ui::print_success(&format!(
+                        "Audio Indonesia + Subtitle Indonesia 'Dubtitle' (Sub ID {}) otomatis dipasangkan sebagai Default!",
+                        def_sid
+                    ));
+                }
+            }
+        }
+    }
 
     let temp_guard = mkv::TempDirGuard::create_unique("jinwoo_label")?;
     let text_sub_count = sub_tracks
