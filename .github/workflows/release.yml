@@ -1,0 +1,125 @@
+name: Release Windows & Linux
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Nama Tag Release (mis. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Windows Release Binaries
+        run: cargo build --release --locked --bin JinwooExtractSub --bin JinwooCombine --bin JinwooLabel --bin JinwooSub
+
+      - name: Package Windows Assets
+        shell: pwsh
+        run: |
+          $stage = New-Item -ItemType Directory -Force -Path dist/windows
+          Copy-Item target\release\JinwooExtractSub.exe $stage/
+          Copy-Item target\release\JinwooCombine.exe $stage/
+          Copy-Item target\release\JinwooLabel.exe $stage/
+          Copy-Item target\release\JinwooSub.exe $stage/
+          Copy-Item .env.example $stage/
+          Copy-Item README.md $stage/
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          Compress-Archive -Path "$stage\*" -DestinationPath "artifacts/JinwooSub-windows-x86_64.zip" -Force
+          Copy-Item target\release\JinwooExtractSub.exe artifacts/JinwooExtractSub-windows-x86_64.exe
+          Copy-Item target\release\JinwooCombine.exe artifacts/JinwooCombine-windows-x86_64.exe
+          Copy-Item target\release\JinwooLabel.exe artifacts/JinwooLabel-windows-x86_64.exe
+          Copy-Item target\release\JinwooSub.exe artifacts/JinwooSub-windows-x86_64.exe
+
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: artifacts/*
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Linux Release Binaries
+        run: cargo build --release --locked --bin JinwooExtractSub --bin JinwooCombine --bin JinwooLabel --bin JinwooSub
+
+      - name: Package Linux Assets
+        run: |
+          mkdir -p dist/linux artifacts
+          for bin in JinwooExtractSub JinwooCombine JinwooLabel JinwooSub; do
+            cp "target/release/$bin" "dist/linux/$bin"
+            chmod +x "dist/linux/$bin"
+          done
+          cp .env.example README.md dist/linux/
+          tar -czf artifacts/JinwooSub-linux-x86_64.tar.gz -C dist/linux .
+
+      - name: Upload Linux Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: artifacts/*
+
+  publish-release:
+    needs: [ build-windows, build-linux ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download All Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate Checksums
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Resolve Release Tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ github.event.inputs.tag_name }}" >> $GITHUB_OUTPUT
+          else
+            echo "name=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: "JinwooSub Suite ${{ steps.tag.outputs.name }}"
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: release-assets/*
+          body: |
+            ## JinwooSub Suite — Windows & Linux Release
+
+            ### Paket Unduhan
+            - **Windows (`x86_64`)**: `JinwooSub-windows-x86_64.zip` (atau unduh binary `.exe` satuan di bawah)
+            - **Linux (`x86_64`, Ubuntu 22.04+ / Arch / CachyOS / Fedora / Debian 12+)**: `JinwooSub-linux-x86_64.tar.gz`
+
+            ### Dependensi Eksternal Saat Dijalankan
+            - **Wajib**: `mkvtoolnix` (`mkvmerge`, `mkvextract`)
+            - **Opsional Offline OCR `.sup -> .srt`**: `pgs2srt` / `pgs2srt-cli` (atau jalur Hybrid via `subtitleone.cc`)
+            - **Opsional Dialog File GUI di Linux**: `zenity` atau `kdialog`

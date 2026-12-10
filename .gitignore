@@ -1,0 +1,47 @@
+# Build artifacts Rust
+/target/
+**/*.rs.bk
+
+# File konfigurasi & rahasia pribadi (DILARANG di-push ke repository publik/privat!)
+.env
+.env.*
+!.env.example
+config.json
+*.config.json
+secrets.json
+*.secret
+*.key
+*.pem
+*.pfx
+
+# Executable hasil compile & tools biner pihak ketiga (unduh lewat GitHub Releases)
+*.exe
+*.dll
+*.so
+*.dylib
+*.pdb
+*.lib
+*.exp
+JinwooExtractSub
+JinwooCombine
+JinwooLabel
+JinwooSub
+/pgs2srt/
+/PgsToSrt/
+/tools/
+/ocr/
+
+# Folder kerja runtime, file sementara, output video, glosarium lokal & sampel media besar
+/temp_sub/
+/output_sub/
+/glossaries/
+glosarium.txt
+/test_assets/*.mkv
+/test_assets/*.mp4
+/test_assets/*.sup
+/test_assets/*.srt
+*.tmp
+*.bak
+*.log
+.DS_Store
+Thumbs.db
