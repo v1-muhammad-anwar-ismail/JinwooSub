@@ -39,7 +39,7 @@ sudo apt update && sudo apt install -y mkvtoolnix ffmpeg zenity
 # Fedora
 sudo dnf install -y mkvtoolnix ffmpeg zenity
 ```
-Ekstrak `JinwooSub-linux-x86_64.tar.gz` dari halaman **Releases**, lalu pastikan file dapat dieksekusi:
+Ekstrak `JinwooSub-Suite-linux-x86_64.tar.gz` dari halaman **Releases** (berisi keempat binary Linux sekaligus: `JinwooExtractSub`, `JinwooCombine`, `JinwooLabel`, `JinwooSub`), atau unduh binary satuan `*-linux-x86_64` langsung, lalu pastikan file dapat dieksekusi:
 ```bash
 chmod +x JinwooExtractSub JinwooCombine JinwooLabel JinwooSub
 ./JinwooExtractSub
