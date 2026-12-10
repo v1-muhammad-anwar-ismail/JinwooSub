@@ -68,14 +68,3 @@ cargo test --locked
 ```
 
 ---
-
-## Merilis Binary `.exe` & Linux Otomatis ke GitHub Releases
-
-Repository ini dilengkapi workflow [`.github/workflows/release.yml`](.github/workflows/release.yml):
-1. Buat dan push tag versi (misal `v1.0.0`):
-   ```bash
-   git tag v1.0.0
-   git push origin v1.0.0
-   ```
-2. GitHub Actions otomatis meng-compile binary **Windows (`.exe` & `.zip`)** dan **Linux (`tar.gz`)** beserta `SHA256SUMS.txt` langsung ke tab **Releases**.
-3. Atau jalankan secara manual dari tab **Actions -> Release Windows & Linux -> Run workflow**.
