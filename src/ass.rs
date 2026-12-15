@@ -254,13 +254,17 @@ fn parse_dialogue_line(
     };
 
     let text_without_prefix = &text[tag_prefix.len()..];
-    let clean_text = all_tags_regex
-        .replace_all(text_without_prefix, "")
-        .replace("\\N", "\n")
-        .replace("\\n", "\n")
-        .replace("\\h", " ")
-        .trim()
-        .to_string();
+    let clean_text = if is_ass_vector_drawing_text(text) {
+        String::new()
+    } else {
+        all_tags_regex
+            .replace_all(text_without_prefix, "")
+            .replace("\\N", "\n")
+            .replace("\\n", "\n")
+            .replace("\\h", " ")
+            .trim()
+            .to_string()
+    };
 
     Some(AssDialogue {
         layer,
@@ -276,6 +280,184 @@ fn parse_dialogue_line(
         tag_prefix,
         clean_text,
     })
+}
+
+/// Item ekspor siap terjemah yang selalu 1 baris per nomor (memakai `\N` untuk pemisah baris internal)
+/// serta memetakan 1 baris terjemahan ke 1 atau beberapa indeks dialog ASS (mis. layer glow + teks utama)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeExportItem {
+    pub index: usize,
+    pub single_line_text: String,
+    pub target_indices: Vec<usize>,
+}
+
+/// Memeriksa apakah raw teks ASS mengaktifkan mode gambar vektor (`\p1`, `\p2`, ...)
+pub fn is_ass_vector_drawing_text(raw_text: &str) -> bool {
+    let tag_blocks = Regex::new(r"\{[^}]*\}").unwrap();
+    let p_tag = Regex::new(r"(?i)\\p([1-9]\d*)(?:$|[^a-zA-Z0-9_])").unwrap();
+    for m in tag_blocks.find_iter(raw_text) {
+        if p_tag.is_match(m.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Memeriksa apakah style ASS merupakan lirik Romaji / Kanji non-terjemahan (OP Romaji, ED Romaji, Kanji, Furigana)
+pub fn is_romaji_or_kanji_karaoke_style(style: &str) -> bool {
+    let re = Regex::new(r"(?i)(?:^|[^a-z])(?:romaji|kanji|furigana|kashi)(?:$|[^a-z])").unwrap();
+    re.is_match(style.trim())
+}
+
+/// Menormalkan teks multi-baris menjadi satu baris dengan `\N` dan spasi rapi agar file .md untuk AI selalu bersih
+pub fn format_single_line_for_claude_export(text: &str) -> String {
+    text.replace("\\N", "\n")
+        .replace("\\n", "\n")
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\\N")
+}
+
+/// Membangun daftar item terjemahan bersih dari dialog ASS:
+/// 1. Melewati gambar vektor ASS (`\p1`, dll.) & baris kosong
+/// 2. Melewati style lirik Romaji/Kanji (`OP Romaji`, `ED Romaji`)
+/// 3. Menggabungkan klon efek layer ASS (mis. blur/glow Layer 0 + teks Layer 2) dengan waktu tumpang-tindih
+/// 4. Memastikan setiap nomor tetap 1 baris di Markdown menggunakan `\N`
+pub fn build_claude_export_plan_for_ass(dialogues: &[AssDialogue]) -> Vec<ClaudeExportItem> {
+    struct EntryState {
+        prompt_idx: usize,
+        style: String,
+        norm_text: String,
+        end_ms: u64,
+    }
+
+    let mut plan: Vec<ClaudeExportItem> = Vec::new();
+    let mut active_by_key: Vec<EntryState> = Vec::new();
+
+    for (raw_idx, dlg) in dialogues.iter().enumerate() {
+        if is_ass_vector_drawing_text(&dlg.raw_text)
+            || is_romaji_or_kanji_karaoke_style(&dlg.style)
+            || dlg.clean_text.trim().is_empty()
+        {
+            continue;
+        }
+
+        let single_line = format_single_line_for_claude_export(&dlg.clean_text);
+        if single_line.is_empty() || single_line == "." {
+            continue;
+        }
+
+        let start_ms = ass_time_to_ms(&dlg.start);
+        let end_ms = ass_time_to_ms(&dlg.end);
+
+        // Cek apakah ini klon layer/animasi berurutan dengan teks identik pada style yang sama dan waktu berhimpit/berdempetan
+        if let Some(prev) = active_by_key.iter_mut().rev().find(|st| {
+            st.norm_text == single_line
+                && st.style.eq_ignore_ascii_case(&dlg.style)
+                && start_ms <= st.end_ms.saturating_add(50)
+        }) {
+            prev.end_ms = prev.end_ms.max(end_ms);
+            plan[prev.prompt_idx].target_indices.push(raw_idx);
+            continue;
+        }
+
+        let prompt_idx = plan.len();
+        plan.push(ClaudeExportItem {
+            index: prompt_idx + 1,
+            single_line_text: single_line.clone(),
+            target_indices: vec![raw_idx],
+        });
+        active_by_key.push(EntryState {
+            prompt_idx,
+            style: dlg.style.clone(),
+            norm_text: single_line,
+            end_ms,
+        });
+    }
+
+    plan
+}
+
+/// Membangun daftar item terjemahan bersih dari entri SRT dengan format single-line `\N`
+pub fn build_claude_export_plan_for_srt(entries: &[SrtEntry]) -> Vec<ClaudeExportItem> {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let line = format_single_line_for_claude_export(&e.text);
+            ClaudeExportItem {
+                index: i + 1,
+                single_line_text: if line.is_empty() {
+                    e.text.trim().to_string()
+                } else {
+                    line
+                },
+                target_indices: vec![i],
+            }
+        })
+        .collect()
+}
+
+/// Memetakan hasil terjemahan bernomor 1..plan.len() kembali ke vektor penuh 0..dialogues_len
+pub fn expand_claude_translations_by_plan(
+    total_len: usize,
+    plan: &[ClaudeExportItem],
+    prompt_translations: &[String],
+) -> Vec<String> {
+    let mut expanded = vec![String::new(); total_len];
+    for (p_idx, item) in plan.iter().enumerate() {
+        if let Some(text) = prompt_translations.get(p_idx) {
+            for &raw_idx in &item.target_indices {
+                if raw_idx < total_len {
+                    expanded[raw_idx] = text.clone();
+                }
+            }
+        }
+    }
+    expanded
+}
+
+/// Mendeteksi indeks bernomor tertinggi di teks hasil terjemahan AI (untuk kompatibilitas format ekspor lama vs bersih baru)
+pub fn detect_highest_numbered_index(raw: &str) -> usize {
+    let re = Regex::new(r"^\s*(?:\*\*)?(\d+)(?:\*\*)?(?::(?:\s|$)|[\.\)]\s)").unwrap();
+    let mut max_idx = 0usize;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(caps) = re.captures(trimmed) {
+            if let Ok(n) = caps[1].parse::<usize>() {
+                max_idx = max_idx.max(n);
+            }
+        }
+    }
+    max_idx
+}
+
+/// Menentukan apakah pembacaan paste terminal multi-baris harus berhenti.
+/// Mengizinkan baris kosong berturut-turut di dalam burst `Ctrl+V` (`gap_ms < 150`),
+/// tetapi tetap berhenti pada `:done`/`:selesai` atau Enter 2x manual setelah jeda (`>= 150 ms`).
+pub fn should_stop_paste_on_line(
+    trimmed: &str,
+    empty_streak: &mut usize,
+    manual_exit_armed: &mut bool,
+    has_content: bool,
+    gap_ms: u128,
+) -> bool {
+    if trimmed == ":done" || trimmed == ":selesai" {
+        return true;
+    }
+    if trimmed.is_empty() {
+        if *empty_streak == 0 && has_content && gap_ms >= 150 {
+            *manual_exit_armed = true;
+        }
+        *empty_streak += 1;
+        (*manual_exit_armed && *empty_streak >= 2) || (has_content && *empty_streak >= 5)
+    } else {
+        *empty_streak = 0;
+        *manual_exit_armed = false;
+        false
+    }
 }
 
 /// Mengonversi daftar dialog ASS menjadi struktur SrtEntry untuk diterjemahkan
@@ -666,15 +848,27 @@ fn is_untranslated_placeholder(text: &str) -> bool {
     false
 }
 
-/// Memeriksa apakah baris merupakan elemen Sign/Typesetting visual atau gambar vektor ASS (\p1)
+/// Memeriksa apakah baris merupakan elemen Sign/Typesetting/Eyecatch/Karaoke visual atau gambar vektor ASS (\p1)
 fn is_visual_sign_or_vector_dialogue(dlg: &AssDialogue) -> bool {
-    let style = dlg.style.to_lowercase();
-    let raw_lower = dlg.raw_text.to_lowercase();
-    raw_lower.contains("\\p1")
-        || raw_lower.contains("\\p2")
+    let style = dlg.style.trim().to_lowercase();
+    is_ass_vector_drawing_text(&dlg.raw_text)
         || style.contains("sign")
         || style.contains("you can't see me")
         || style.contains("typeset")
+        || style.contains("eyecatch")
+        || style.contains("title")
+        || style.contains("card")
+        || style.contains("insert")
+        || style.contains("kara")
+        || style.contains("lyric")
+        || style == "op"
+        || style.starts_with("op ")
+        || style.starts_with("op_")
+        || style.starts_with("op-")
+        || style == "ed"
+        || style.starts_with("ed ")
+        || style.starts_with("ed_")
+        || style.starts_with("ed-")
 }
 
 /// Menghasilkan string file .ass yang telah direkonstruksi:
@@ -810,17 +1004,14 @@ pub fn reconstruct_ass(
 
     // Update teks dialog dengan hasil terjemahan & batasi maksimal 2 baris (untuk dialog percakapan)
     for (i, dlg) in ass.dialogues.iter_mut().enumerate() {
-        let is_vector_drawing = {
-            let raw_lower = dlg.raw_text.to_lowercase();
-            raw_lower.contains("\\p1") || raw_lower.contains("\\p2")
-        };
-
-        if !is_vector_drawing {
+        if !is_ass_vector_drawing_text(&dlg.raw_text) {
             if let Some(trans_text) = translated_texts.get(i) {
                 let clean_trans = trans_text.trim();
                 if !is_untranslated_placeholder(clean_trans) {
                     let ass_text_format = if is_visual_sign_or_vector_dialogue(dlg) {
                         clean_trans
+                            .replace("\\N", "\n")
+                            .replace("\\n", "\n")
                             .lines()
                             .map(|l| l.trim())
                             .filter(|l| !l.is_empty())
@@ -1047,6 +1238,9 @@ pub fn parse_claude_content(raw: &str, expected_count: usize) -> Vec<String> {
         return entries.into_iter().map(|e| e.text).collect();
     }
 
+    let re_cite_tag = Regex::new(r"(?i)\s*\[cite:\s*[\d,\s-]+\]").unwrap();
+    let clean_no_cites = re_cite_tag.replace_all(clean, "");
+
     // 3. Deteksi format bernomor (1: ... / 1. ... / 1) ...) dengan penggabungan baris lanjutan
     // Membutuhkan spasi atau akhir baris setelah ':', '.', atau ')' agar tidak salah menangkap jam ("08:30") / "2-A"
     let mut mapped: std::collections::HashMap<usize, Vec<String>> = std::collections::HashMap::new();
@@ -1056,7 +1250,7 @@ pub fn parse_claude_content(raw: &str, expected_count: usize) -> Vec<String> {
     let mut current_idx: Option<usize> = None;
     let mut highest_seen_idx: usize = 0;
 
-    for line in clean.lines() {
+    for line in clean_no_cites.lines() {
         let trimmed = line.trim();
         // Blok markdown, pembatas, atau heading mengakhiri entri bernomor yang sedang aktif
         if trimmed.starts_with("```")

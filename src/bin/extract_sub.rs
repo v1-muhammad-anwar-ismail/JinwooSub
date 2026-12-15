@@ -570,20 +570,25 @@ fn prompt_claude_translation_input() -> String {
         let mut pasted_lines = Vec::new();
         let stdin = io::stdin();
         let mut empty_streak = 0;
+        let mut manual_exit_armed = false;
+        let mut last_line_time = std::time::Instant::now();
 
         for line_res in stdin.lock().lines() {
             if let Ok(line) = line_res {
+                let now = std::time::Instant::now();
+                let gap_ms = now.duration_since(last_line_time).as_millis();
+                last_line_time = now;
+
                 let trimmed = line.trim();
-                if trimmed == ":done" || trimmed == ":selesai" {
+                let has_content = !pasted_lines.is_empty();
+                if ass::should_stop_paste_on_line(
+                    trimmed,
+                    &mut empty_streak,
+                    &mut manual_exit_armed,
+                    has_content,
+                    gap_ms,
+                ) {
                     break;
-                }
-                if trimmed.is_empty() {
-                    empty_streak += 1;
-                    if empty_streak >= 2 && !pasted_lines.is_empty() {
-                        break;
-                    }
-                } else {
-                    empty_streak = 0;
                 }
                 pasted_lines.push(line);
             }
@@ -760,6 +765,25 @@ fn run_claude_translation_and_mux_workflow(
     let (_anime_title, include_glossary, glossary_content) =
         select_or_update_glossary(base_name, glossaries_dir);
 
+    let export_plan = if let Some(ref ass_file) = ass_backup {
+        let plan = ass::build_claude_export_plan_for_ass(&ass_file.dialogues);
+        if plan.is_empty() {
+            ass::build_claude_export_plan_for_srt(srt_entries)
+        } else {
+            plan
+        }
+    } else {
+        ass::build_claude_export_plan_for_srt(srt_entries)
+    };
+
+    if ass_backup.is_some() && export_plan.len() < srt_entries.len() {
+        ui::print_info(&format!(
+            "Pembersihan ASS otomatis: {} baris mentah -> {} baris siap terjemah (vektor \\p1, lirik Romaji & duplikat layer efek dilewati otomatis).",
+            srt_entries.len(),
+            export_plan.len()
+        ));
+    }
+
     let claude_export_file = temp_dir.join(format!("{}_siap_translate_claude.md", base_name));
     let mut export_content = String::new();
     export_content.push_str("# PANDUAN TERJEMAHAN SUBTITLE ANIME - JINWOOSTREAM\n\n");
@@ -774,11 +798,10 @@ fn run_claude_translation_and_mux_workflow(
     }
 
     export_content.push_str("## DAFTAR DIALOG SUBTITLE\n");
-    export_content
-        .push_str("**PENTING**: Pertahankan format nomor baris persis seperti di bawah ini:\n\n");
+    export_content.push_str("**PENTING**: Pertahankan format `nomor: teks` tetap **1 baris per nomor** persis seperti di bawah ini (pertahankan tanda `\\N` di dalam kalimat bila ada, dan jangan mengubah atau menghapus nomor baris):\n\n");
 
-    for entry in srt_entries {
-        export_content.push_str(&format!("{}: {}\n", entry.index, entry.text));
+    for item in &export_plan {
+        export_content.push_str(&format!("{}: {}\n", item.index, item.single_line_text));
     }
 
     if let Err(e) = fs::write(&claude_export_file, &export_content) {
@@ -829,7 +852,32 @@ fn run_claude_translation_and_mux_workflow(
     let raw_claude_response = prompt_claude_translation_input();
 
     ui::print_step("Mem-parsing hasil terjemahan dari Claude AI...");
-    let translated_texts = parse_claude_content(&raw_claude_response, srt_entries.len());
+    let clean_resp = raw_claude_response.trim();
+    let is_raw_sub_file =
+        (clean_resp.contains("[Events]") && clean_resp.contains("Dialogue:")) || clean_resp.contains("-->");
+    let highest_idx = ass::detect_highest_numbered_index(&raw_claude_response);
+
+    let translated_texts = if is_raw_sub_file
+        || (ass_backup.is_some()
+            && srt_entries.len() > export_plan.len()
+            && highest_idx > export_plan.len()
+            && highest_idx <= srt_entries.len())
+    {
+        if !is_raw_sub_file && highest_idx > export_plan.len() {
+            ui::print_info(&format!(
+                "Deteksi format indeks lengkap ({} baris) -> dipetakan langsung ke seluruh dialog ASS.",
+                srt_entries.len()
+            ));
+        }
+        parse_claude_content(&raw_claude_response, srt_entries.len())
+    } else {
+        let prompt_translations = parse_claude_content(&raw_claude_response, export_plan.len());
+        ass::expand_claude_translations_by_plan(
+            srt_entries.len(),
+            &export_plan,
+            &prompt_translations,
+        )
+    };
     ui::print_success(&format!(
         "Berhasil memuat {} baris terjemahan dari Claude AI!",
         translated_texts.len()

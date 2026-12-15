@@ -3054,6 +3054,228 @@ fn test_e2e_label_indonesian_audio_keeps_ja_first_and_selects_dubtitle_default()
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn test_ass_vector_drawing_cite_strip_and_single_line_export() {
+    use jinwoosub::ass::{
+        build_claude_export_plan_for_ass, build_claude_export_plan_for_srt,
+        detect_highest_numbered_index, expand_claude_translations_by_plan,
+        is_ass_vector_drawing_text, is_romaji_or_kanji_karaoke_style, parse_ass,
+        parse_claude_content, reconstruct_ass,
+    };
+    use jinwoosub::types::SrtEntry;
+
+    // 1. Deteksi tag gambar vektor ASS (\p1..\p9), jangan sampai salah tangkap \pos() atau \p0
+    assert!(is_ass_vector_drawing_text(
+        r"{\an7\blur4.5\pos(0,0)\p1}m 325.875 975.75 b 313.625 963.5"
+    ));
+    assert!(is_ass_vector_drawing_text(
+        r"{\move(267,834,777,717)\p1\t(1148,1315,\blur22.5)}m -150 -127.5"
+    ));
+    assert!(is_ass_vector_drawing_text(r"{\p2}m 0 0 l 10 10"));
+    assert!(!is_ass_vector_drawing_text(r"{\pos(200,200)}Normal text"));
+    assert!(!is_ass_vector_drawing_text(r"{\p0}Reset text"));
+
+    // 2. Deteksi style Romaji / Kanji karaoke
+    assert!(is_romaji_or_kanji_karaoke_style("OP Romaji"));
+    assert!(is_romaji_or_kanji_karaoke_style("ED_Romaji"));
+    assert!(is_romaji_or_kanji_karaoke_style("Kanji"));
+    assert!(!is_romaji_or_kanji_karaoke_style("OP English"));
+    assert!(!is_romaji_or_kanji_karaoke_style("Default"));
+
+    // 3. Simulasi ASS kompleks: multi-baris \N, OP Romaji, duplikasi layer glow OP English, Eyecatch, dan gambar vektor \p1
+    let sample_ass = r#"[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,75,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+Style: Eyecatch,Arial,60,&H00FDFDFD,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,4,15,15,15,1
+Style: OP Romaji,Arial,68,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,8,10,10,10,1
+Style: OP English,Arial,68,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+Style: Signs,Arial,75,&H00FDFDFD,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,15,15,15,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:10.00,0:00:13.00,Default,,0,0,0,,We will leave 100 men\Nbehind to protect the town,
+Dialogue: 2,0:01:08.29,0:01:14.67,OP Romaji,,0,0,0,,sen no koe ban no yume
+Dialogue: 0,0:01:08.29,0:01:14.67,OP Romaji,,0,0,0,,sen no koe ban no yume
+Dialogue: 2,0:01:08.29,0:01:14.67,OP English,,0,0,0,,Step over hundreds of voices
+Dialogue: 0,0:01:08.29,0:01:14.67,OP English,,0,0,0,,Step over hundreds of voices
+Dialogue: 1,0:01:24.14,0:01:25.47,Signs,,0,0,0,,{\pos(0,0)\p1}m -150 -127.5 b -150 -144
+Dialogue: 1,0:12:15.46,0:12:20.01,Eyecatch,,0,0,0,,{\an7\pos(105,48)}Dragon Art\N\Nn. a technique;\NVeda.\N\N\h\h\hLey Admos (Tear air)
+Dialogue: 0,0:12:15.46,0:12:20.01,Eyecatch,,0,0,0,,{\an7\pos(105,48)}Dragon Art\N\Nn. a technique;\NVeda.\N\N\h\h\hLey Admos (Tear air)
+Dialogue: 0,0:24:00.00,0:24:02.00,Default,,0,0,0,,Please watch it.
+"#;
+
+    let parsed = parse_ass(sample_ass);
+    assert_eq!(parsed.dialogues.len(), 9);
+    // Baris vektor \p1 tidak menghasilkan teks koordinat SVG di clean_text
+    assert_eq!(parsed.dialogues[5].clean_text, "");
+
+    let plan = build_claude_export_plan_for_ass(&parsed.dialogues);
+    // Hanya 4 item bersih: 1 dialog multi-baris, 1 lirik OP English (dedup), 1 Eyecatch (dedup), 1 penutup!
+    assert_eq!(plan.len(), 4);
+    assert_eq!(
+        plan[0].single_line_text,
+        r"We will leave 100 men\Nbehind to protect the town,"
+    );
+    assert_eq!(plan[1].single_line_text, "Step over hundreds of voices");
+    assert_eq!(
+        plan[2].single_line_text,
+        r"Dragon Art\Nn. a technique;\NVeda.\NLey Admos (Tear air)"
+    );
+    assert_eq!(plan[3].single_line_text, "Please watch it.");
+
+    // Pastikan setiap baris ekspor tepat 1 baris (tanpa literal '\n')
+    for item in &plan {
+        assert!(!item.single_line_text.contains('\n'));
+    }
+
+    // Uji SRT single-line export
+    let srt_plan = build_claude_export_plan_for_srt(&[SrtEntry {
+        index: 1,
+        start: "00:00:01,000".to_string(),
+        end: "00:00:03,000".to_string(),
+        text: "Baris satu\nBaris dua".to_string(),
+    }]);
+    assert_eq!(srt_plan[0].single_line_text, r"Baris satu\NBaris dua");
+
+    // Uji parse_claude_content membersihkan [cite: X] & expand menjaga semua layer + Eyecatch multi-baris
+    let ai_reply = "1: Kita tinggalkan 100 orang\\Nuntuk melindungi kota,\n2: Langkahi ratusan suara\n3: Seni Naga\\Nn. sebuah teknik;\\NVeda.\\NLey Admos (Koyak udara)\n4: Nantikan kelanjutannya.[cite: 3]";
+    assert_eq!(detect_highest_numbered_index(ai_reply), 4);
+    let parsed_reply = parse_claude_content(ai_reply, plan.len());
+    assert_eq!(parsed_reply[3], "Nantikan kelanjutannya.");
+
+    let expanded = expand_claude_translations_by_plan(parsed.dialogues.len(), &plan, &parsed_reply);
+    let rebuilt = reconstruct_ass(parsed, &expanded).unwrap();
+
+    assert!(rebuilt.contains(r"Kita tinggalkan 100 orang\Nuntuk melindungi kota,"));
+    assert!(rebuilt.contains("sen no koe ban no yume"));
+    assert!(rebuilt.contains(r"{\pos(0,0)\p1}m -150 -127.5 b -150 -144"));
+    // Kedua layer OP English dan kedua layer Eyecatch terupdate sinkron, dan Eyecatch TIDAK dipaksa 2 baris!
+    assert_eq!(rebuilt.matches("Langkahi ratusan suara").count(), 2);
+    assert_eq!(
+        rebuilt
+            .matches(r"Seni Naga\Nn. sebuah teknik;\NVeda.\NLey Admos (Koyak udara)")
+            .count(),
+        2
+    );
+    assert!(rebuilt.contains("Nantikan kelanjutannya."));
+    assert!(!rebuilt.contains("[cite:"));
+
+    // 4. Uji pembacaan paste terminal: 2-3 baris kosong cepat di tengah burst Ctrl+V TIDAK boleh memutus input di tengah!
+    let mut streak = 0usize;
+    let mut armed = false;
+    assert!(!jinwoosub::ass::should_stop_paste_on_line("230: Viralt", &mut streak, &mut armed, false, 1000));
+    assert!(!jinwoosub::ass::should_stop_paste_on_line("", &mut streak, &mut armed, true, 2));
+    assert!(!jinwoosub::ass::should_stop_paste_on_line("", &mut streak, &mut armed, true, 1));
+    assert!(!jinwoosub::ass::should_stop_paste_on_line("Lihat juga Arifar", &mut streak, &mut armed, true, 2));
+    // Namun Enter 2x manual setelah jeda >= 150ms HARUS berhenti bersih
+    assert!(!jinwoosub::ass::should_stop_paste_on_line("", &mut streak, &mut armed, true, 400));
+    assert!(jinwoosub::ass::should_stop_paste_on_line("", &mut streak, &mut armed, true, 80));
+    assert!(jinwoosub::ass::should_stop_paste_on_line(":done", &mut streak, &mut armed, true, 1));
+}
+
+#[test]
+fn test_madan_no_ou_ass_clean_claude_export_and_hasil_roundtrip() {
+    use jinwoosub::ass::{
+        ass_dialogues_to_srt_entries, build_claude_export_plan_for_ass,
+        detect_highest_numbered_index, expand_claude_translations_by_plan, parse_ass,
+        parse_claude_content, reconstruct_ass,
+    };
+    use jinwoosub::mkv::{extract_track, find_tool};
+    use std::fs;
+    use std::path::Path;
+
+    let mkv_path = Path::new(
+        "test_assets/[Anitsu] Madan no Ou to Vanadis - 03 [BD 1080p x265 Opus][787ADCCE].mkv",
+    );
+    let hasil_path = Path::new("test_assets/Hasil.txt");
+    let mkvextract = match find_tool("mkvextract") {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    if !mkv_path.exists() {
+        return;
+    }
+
+    let tmp_ass = Path::new("temp_sub").join("test_madan_track4_verify.ass");
+    let _ = fs::remove_file(&tmp_ass);
+    extract_track(&mkvextract, mkv_path, 4, &tmp_ass).unwrap();
+    let raw_ass = fs::read_to_string(&tmp_ass).unwrap();
+    let _ = fs::remove_file(&tmp_ass);
+
+    let parsed = parse_ass(&raw_ass);
+    let entries = ass_dialogues_to_srt_entries(&parsed.dialogues);
+    assert_eq!(entries.len(), 405);
+
+    // 1. Uji ekspor bersih baru: jauh lebih ringkas, 0 koordinat \p1, 0 Romaji, 0 baris terpotong
+    let plan = build_claude_export_plan_for_ass(&parsed.dialogues);
+    assert!(
+        plan.len() < entries.len() && plan.len() > 250,
+        "Plan bersih harus menyaring vektor, Romaji, dan duplikat layer: {} vs {}",
+        plan.len(),
+        entries.len()
+    );
+    for item in &plan {
+        assert!(!item.single_line_text.contains('\n'));
+        assert!(!item.single_line_text.starts_with("m -150"));
+        assert!(!item.single_line_text.starts_with("m 271.5"));
+        assert!(!item.single_line_text.starts_with("m 325.875"));
+        assert!(!item.single_line_text.contains("sen no koe ban no yume"));
+    }
+
+    // Pasti Eyecatch 'Dragon Art' & 'Dragon Gear' masing-masing muncul tepat 1 kali (bukan 2x layer)
+    assert_eq!(
+        plan.iter()
+            .filter(|it| it.single_line_text.starts_with("Dragon Art"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        plan.iter()
+            .filter(|it| it.single_line_text.starts_with("Dragon Gear"))
+            .count(),
+        1
+    );
+
+    // 2. Uji simulasi terjemahan plan -> expand -> reconstruct_ass menjaga gambar vektor & Romaji asli
+    let dummy_trans: Vec<String> = plan
+        .iter()
+        .map(|it| format!("ID_{}: {}", it.index, it.single_line_text))
+        .collect();
+    let expanded = expand_claude_translations_by_plan(parsed.dialogues.len(), &plan, &dummy_trans);
+    let rebuilt_clean = reconstruct_ass(parsed.clone(), &expanded).unwrap();
+    assert!(rebuilt_clean.contains(r"\p1"));
+    assert!(rebuilt_clean.contains("sen no koe ban no yume fumikoete yuke"));
+
+    // 3. Uji kompatibilitas Hasil.txt lama (405 indeks): [cite: 3] terhapus & Eyecatch tetap multi-baris!
+    if hasil_path.exists() {
+        let hasil_raw = fs::read_to_string(hasil_path).unwrap();
+        assert_eq!(detect_highest_numbered_index(&hasil_raw), 405);
+        let parsed_hasil = parse_claude_content(&hasil_raw, entries.len());
+        assert_eq!(parsed_hasil.len(), 405);
+        assert_eq!(parsed_hasil[404], "Nantikan kelanjutannya.");
+
+        let rebuilt_hasil = reconstruct_ass(parsed, &parsed_hasil).unwrap();
+        assert!(!rebuilt_hasil.contains("[cite: 3]"));
+        assert!(rebuilt_hasil.contains("Nantikan kelanjutannya."));
+        // Eyecatch Seni Naga harus tetap punya >2 pemisah \N, tidak diratakan paksa jadi 2 baris!
+        let seni_line = rebuilt_hasil
+            .lines()
+            .find(|l| l.contains(",Eyecatch,") && l.contains("Seni Naga"))
+            .unwrap();
+        assert!(
+            seni_line.matches("\\N").count() >= 3,
+            "Eyecatch Seni Naga tidak boleh diratakan menjadi 2 baris: {}",
+            seni_line
+        );
+    }
+}
+
+
 
 
 
