@@ -112,7 +112,7 @@ pub fn append_srt_credits(entries: &mut Vec<SrtEntry>) {
         index: entries.len() + 1,
         start: last_start,
         end: last_end,
-        text: "Terjemahan Bahasa Indonesia\nJINWOOSTREAM".to_string(),
+        text: "Terjemahan Bahasa Indonesia & Encode oleh\nJINWOOSTREAM".to_string(),
     };
 
     entries.push(credit_entry);

@@ -178,7 +178,9 @@ fn process_single_video(
     ui::print_info(&format!("Video Input: {}", input_mkv.display()));
     ui::print_step("Menganalisis seluruh trek video, audio, dan subtitle MKV...");
 
-    let all_tracks = mkv::inspect_all_tracks(mkvmerge_bin, input_mkv)?;
+    let mut all_tracks = mkv::inspect_all_tracks(mkvmerge_bin, input_mkv)?;
+    let audio_overrides =
+        mkv::prompt_and_apply_undetermined_audio_languages(mkvmerge_bin, &mut all_tracks);
 
     let video_tracks: Vec<&MkvTrack> = all_tracks
         .iter()
@@ -301,11 +303,12 @@ fn process_single_video(
         let _ = fs::create_dir_all(parent);
     }
 
-    mkv::mux_label_video(
+    mkv::mux_label_video_with_audio_overrides(
         mkvmerge_bin,
         input_mkv,
         &replaced_subs,
         default_binary_sub_id,
+        &audio_overrides,
         &final_mkv_path,
     )?;
 

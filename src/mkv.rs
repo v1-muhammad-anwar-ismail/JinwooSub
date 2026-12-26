@@ -2,8 +2,9 @@
 
 use crate::types::{MkvIdentifyOutput, MkvTrack, MkvTrackProperties, SubtitleFormat};
 use crate::ui;
-use inquire::Select;
+use inquire::{Select, Text};
 use regex::Regex;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -278,6 +279,293 @@ pub fn get_language_display_name(mkvmerge_path: Option<&Path>, lang_code: &str) 
             Some(f) => f.to_uppercase().collect::<String>() + chars.as_str(),
         }
     }
+}
+
+/// Mengumpulkan seluruh pasangan `(kode_id, nama_bahasa)` utama & regional yang didukung MKVToolNix
+/// untuk ditampilkan saat pengguna memilih 'Bahasa Lain' pada audio Undetermined.
+pub fn get_major_language_catalog(mkvmerge_path: Option<&Path>) -> Vec<(String, String)> {
+    let mut map: BTreeMap<String, String> = BTreeMap::new();
+
+    if let Some(mkvmerge) = mkvmerge_path {
+        if let Ok(output) = Command::new(mkvmerge).arg("--list-languages").output() {
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                for line in stdout.lines().skip(2) {
+                    let parts: Vec<&str> = line.split('|').map(|s| s.trim()).collect();
+                    if parts.len() >= 4 {
+                        let eng_name = parts[0].trim();
+                        let iso2 = parts[2].trim().to_lowercase();
+                        let iso1 = parts[3].trim().to_lowercase();
+                        let primary_code = if !iso1.is_empty() { iso1 } else { iso2 };
+                        if !primary_code.is_empty()
+                            && primary_code != "und"
+                            && primary_code != "mis"
+                            && primary_code != "mul"
+                            && primary_code != "zxx"
+                        {
+                            map.entry(primary_code)
+                                .or_insert_with(|| eng_name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let curated_codes = [
+        "af", "ar", "bg", "bn", "ca", "cs", "cy", "da", "de", "el", "en", "eo", "es", "es-419",
+        "es-ES", "et", "eu", "fa", "fi", "fil", "fr", "ga", "gl", "gu", "he", "hi", "hr", "hu",
+        "id", "is", "it", "ja", "km", "kn", "ko", "la", "lo", "lt", "lv", "ml", "mn", "mr", "ms",
+        "my", "nb", "ne", "nl", "nn", "no", "pa", "pl", "pt", "pt-BR", "pt-PT", "ro", "ru", "si",
+        "sk", "sl", "sr", "sv", "sw", "ta", "te", "th", "tr", "uk", "ur", "vi", "yue", "zh",
+        "zh-Hans", "zh-Hant",
+    ];
+    for code in curated_codes {
+        let name = get_language_display_name(None, code);
+        if name != "Undetermined" {
+            map.insert(code.to_string(), name);
+        }
+    }
+
+    map.into_iter().collect()
+}
+
+/// Memvalidasi dan menyelesaikan kode bahasa yang diketik user menjadi `(kode_resmi, nama_bahasa)`
+pub fn resolve_user_language_code_input(
+    mkvmerge_path: Option<&Path>,
+    raw_input: &str,
+) -> Result<(String, String), String> {
+    let clean = raw_input.trim();
+    if clean.is_empty() {
+        return Err("Kode bahasa tidak boleh kosong.".to_string());
+    }
+    let lower = clean.to_lowercase();
+    if lower == "und" || lower == "unknown" || lower == "undetermined" {
+        return Err("Masukkan kode bahasa nyata (bukan 'und').".to_string());
+    }
+
+    if let Some(name) = lookup_static_language(&lower) {
+        let norm_code = match lower.as_str() {
+            "ind" | "in" => "id".to_string(),
+            "jpn" => "ja".to_string(),
+            "eng" => "en".to_string(),
+            "chi" | "zho" => "zh".to_string(),
+            "tha" => "th".to_string(),
+            "kor" => "ko".to_string(),
+            "may" | "msa" => "ms".to_string(),
+            "vie" => "vi".to_string(),
+            "zh-hans" => "zh-Hans".to_string(),
+            "zh-hant" => "zh-Hant".to_string(),
+            "pt-br" => "pt-BR".to_string(),
+            "pt-pt" => "pt-PT".to_string(),
+            "es-es" => "es-ES".to_string(),
+            "es-419" => "es-419".to_string(),
+            _ => lower,
+        };
+        return Ok((norm_code, name.to_string()));
+    }
+
+    if let Some(mkvmerge) = mkvmerge_path {
+        if let Ok(output) = Command::new(mkvmerge).arg("--list-languages").output() {
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                for line in stdout.lines().skip(2) {
+                    let parts: Vec<&str> = line.split('|').map(|s| s.trim()).collect();
+                    if parts.len() >= 4 {
+                        let eng_name = parts[0].trim();
+                        let iso3 = parts[1].trim().to_lowercase();
+                        let iso2 = parts[2].trim().to_lowercase();
+                        let iso1 = parts[3].trim().to_lowercase();
+                        if (!iso1.is_empty() && iso1 == lower)
+                            || (!iso2.is_empty() && iso2 == lower)
+                            || (!iso3.is_empty() && iso3 == lower)
+                        {
+                            let chosen_code = if !iso1.is_empty() {
+                                iso1
+                            } else if !iso2.is_empty() {
+                                iso2
+                            } else {
+                                iso3
+                            };
+                            return Ok((chosen_code, eng_name.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Err(format!(
+        "Kode bahasa '{}' tidak ditemukan di daftar ISO/MKVToolNix. Contoh valid: th, ja, en, zh, id, ko, ms, vi, fr, de.",
+        clean
+    ))
+}
+
+/// Memeriksa apakah trek audio MKV memiliki bahasa `Undetermined` (`und`) / kosong
+pub fn is_undetermined_audio_track(track: &MkvTrack) -> bool {
+    if !track.track_type.eq_ignore_ascii_case("audio") {
+        return false;
+    }
+    let lang = track.properties.language.trim().to_lowercase();
+    let ietf = track.properties.language_ietf.trim().to_lowercase();
+    let empty_or_und = |s: &str| s.is_empty() || s == "und" || s == "unknown";
+    empty_or_und(&lang) && empty_or_und(&ietf)
+}
+
+/// Menerapkan override kode bahasa audio hasil pilihan pengguna ke struktur `MkvTrack`
+pub fn apply_audio_language_overrides(tracks: &mut [MkvTrack], overrides: &HashMap<u64, String>) {
+    for t in tracks.iter_mut() {
+        if let Some(code) = overrides.get(&t.id) {
+            let clean = code.trim();
+            if !clean.is_empty() {
+                t.properties.language = clean.to_string();
+                t.properties.language_ietf = clean.to_string();
+            }
+        }
+    }
+}
+
+fn prompt_other_audio_language_code(mkvmerge_path: Option<&Path>, track_id: u64) -> String {
+    let catalog = get_major_language_catalog(mkvmerge_path);
+    println!();
+    ui::print_info("Daftar Kode ID Language & Nama Bahasa (contoh: th -> Thai):");
+    let formatted: Vec<String> = catalog
+        .iter()
+        .map(|(code, name)| format!("{:<7} -> {}", code, name))
+        .collect();
+    for chunk in formatted.chunks(3) {
+        let mut row = String::new();
+        for cell in chunk {
+            row.push_str(&format!("  {:<28}", cell));
+        }
+        println!("{}", row.trim_end());
+    }
+    println!();
+
+    const MANUAL_OPT: &str = "[Ketik kode ID language secara manual (mis. th, tha, ko, zh-Hans)]";
+    let mut select_items = Vec::with_capacity(catalog.len() + 1);
+    select_items.push(MANUAL_OPT.to_string());
+    for (code, name) in &catalog {
+        select_items.push(format!("{} -> {}", code, name));
+    }
+
+    let picked = Select::new(
+        &format!(
+            "Cari/pilih bahasa untuk Audio Track ID {} (ketik untuk memfilter):",
+            track_id
+        ),
+        select_items,
+    )
+    .with_page_size(15)
+    .with_help_message("Ketik nama/kode (mis. 'thai' / 'th') lalu Enter, atau pilih input manual di atas")
+    .prompt();
+
+    if let Ok(sel) = picked {
+        if sel != MANUAL_OPT {
+            if let Some((code_part, name_part)) = sel.split_once("->") {
+                let code = code_part.trim().to_string();
+                ui::print_success(&format!(
+                    "Bahasa Audio ID {} diatur ke: '{}' ({})",
+                    track_id,
+                    code,
+                    name_part.trim()
+                ));
+                return code;
+            }
+        }
+    }
+
+    loop {
+        let ans = Text::new(&format!(
+            "Masukkan kode ID language untuk Audio Track ID {} (mis. th, ja, zh, ko):",
+            track_id
+        ))
+        .with_default("ja")
+        .prompt()
+        .unwrap_or_else(|_| "ja".to_string());
+
+        match resolve_user_language_code_input(mkvmerge_path, &ans) {
+            Ok((code, name)) => {
+                ui::print_success(&format!(
+                    "Kode '{}' terdeteksi sebagai: {} -> diterapkan ke Audio ID {}",
+                    code, name, track_id
+                ));
+                return code;
+            }
+            Err(err) => {
+                ui::print_error(&err);
+            }
+        }
+    }
+}
+
+/// Memeriksa seluruh trek audio bertipe `Undetermined` (`und`) pada daftar trek MKV,
+/// meminta input pilihan bahasa dari pengguna (default: Japanese `[ja]`), lalu menerapkan hasilnya.
+pub fn prompt_and_apply_undetermined_audio_languages(
+    mkvmerge_path: &Path,
+    tracks: &mut [MkvTrack],
+) -> HashMap<u64, String> {
+    let mut overrides = HashMap::new();
+
+    for t in tracks.iter() {
+        if !is_undetermined_audio_track(t) {
+            continue;
+        }
+        println!();
+        ui::print_warning(&format!(
+            "Terdeteksi Audio Track ID {} berstatus bahasa 'Undetermined' [und] (codec: {}).",
+            t.id, t.codec
+        ));
+        let choices = vec![
+            "1. Japanese [ja] (Default)".to_string(),
+            "2. English [en]".to_string(),
+            "3. Chinese [zh]".to_string(),
+            "4. Indonesian [id]".to_string(),
+            "5. Bahasa Lain (Tampilkan semua ID language & pilih/masukkan kode)".to_string(),
+        ];
+        let picked = Select::new(
+            &format!("Pilih bahasa untuk Audio Track ID {}:", t.id),
+            choices,
+        )
+        .prompt()
+        .unwrap_or_else(|_| "1. Japanese [ja] (Default)".to_string());
+
+        let chosen_code = if picked.starts_with('1') {
+            "ja".to_string()
+        } else if picked.starts_with('2') {
+            "en".to_string()
+        } else if picked.starts_with('3') {
+            "zh".to_string()
+        } else if picked.starts_with('4') {
+            "id".to_string()
+        } else {
+            prompt_other_audio_language_code(Some(mkvmerge_path), t.id)
+        };
+
+        let disp = get_language_display_name(Some(mkvmerge_path), &chosen_code);
+        ui::print_info(&format!(
+            "- Audio ID {} diatur ke bahasa '{}' [{}]",
+            t.id, disp, chosen_code
+        ));
+        overrides.insert(t.id, chosen_code);
+    }
+
+    apply_audio_language_overrides(tracks, &overrides);
+    overrides
+}
+
+/// Memeriksa file MKV target secara langsung untuk trek audio `Undetermined` (`und`) dan meminta pilihan bahasa
+pub fn prompt_undetermined_audio_overrides_for_mkv(
+    mkvmerge_bin: &Path,
+    mkv_file: &Path,
+) -> HashMap<u64, String> {
+    let Ok(mut all_tracks) = inspect_all_tracks(mkvmerge_bin, mkv_file) else {
+        return HashMap::new();
+    };
+    if !all_tracks.iter().any(is_undetermined_audio_track) {
+        return HashMap::new();
+    }
+    prompt_and_apply_undetermined_audio_languages(mkvmerge_bin, &mut all_tracks)
 }
 
 /// Mengambil nama bahasa yang ramah dibaca dari `MkvTrackProperties`,
@@ -1957,6 +2245,7 @@ pub struct CombinedSubtitleConfig {
     pub track_name: String,
     pub is_forced: bool,
     pub exclude_target_sub_ids: Vec<u64>,
+    pub audio_language_overrides: HashMap<u64, String>,
 }
 
 impl Default for CombinedSubtitleConfig {
@@ -1966,6 +2255,7 @@ impl Default for CombinedSubtitleConfig {
             track_name: "Bahasa Indonesia".to_string(),
             is_forced: false,
             exclude_target_sub_ids: Vec::new(),
+            audio_language_overrides: HashMap::new(),
         }
     }
 }
@@ -2141,13 +2431,14 @@ fn execute_mkvmerge_with_progress(
     Ok(())
 }
 
-/// Mengonfigurasi trek Video (`JinwooStream` default) dan trek Audio (selalu dinamai sesuai kode bahasanya + flag default)
+/// Mengonfigurasi trek Video (`JinwooStream` default) dan trek Audio (override bahasa jika ada + Track Name sesuai kode bahasa + flag default)
 fn append_video_and_audio_config_args(
     cmd: &mut Command,
     mkvmerge_bin: &Path,
     video_tracks: &[&MkvTrack],
     audio_tracks: &[&MkvTrack],
     default_audio_id: Option<u64>,
+    audio_language_overrides: &HashMap<u64, String>,
 ) {
     // 1. Konfigurasi Video Tracks
     for (i, v) in video_tracks.iter().enumerate() {
@@ -2160,8 +2451,14 @@ fn append_video_and_audio_config_args(
         }
     }
 
-    // 2. Konfigurasi Audio Tracks (selalu dinormalisasi sesuai ID bahasa, mis. '[Judas] JAP Stereo' -> 'Japanese')
+    // 2. Konfigurasi Audio Tracks (selalu dinormalisasi sesuai ID bahasa + set --language jika override dari 'und')
     for a in audio_tracks {
+        if let Some(override_code) = audio_language_overrides.get(&a.id) {
+            let clean = override_code.trim();
+            if !clean.is_empty() {
+                cmd.arg("--language").arg(format!("{}:{}", a.id, clean));
+            }
+        }
         let is_default = Some(a.id) == default_audio_id;
         cmd.arg("--default-track-flag").arg(format!(
             "{}:{}",
@@ -2182,6 +2479,25 @@ pub fn mux_label_video(
     default_binary_sub_id: Option<u64>,
     output_mkv: &Path,
 ) -> Result<(), String> {
+    mux_label_video_with_audio_overrides(
+        mkvmerge_bin,
+        source_mkv,
+        replaced_subs,
+        default_binary_sub_id,
+        &HashMap::new(),
+        output_mkv,
+    )
+}
+
+/// Sama seperti `mux_label_video`, dengan dukungan override kode bahasa audio (untuk audio `und`)
+pub fn mux_label_video_with_audio_overrides(
+    mkvmerge_bin: &Path,
+    source_mkv: &Path,
+    replaced_subs: &[LabelReplacedSubtitle],
+    default_binary_sub_id: Option<u64>,
+    audio_language_overrides: &HashMap<u64, String>,
+    output_mkv: &Path,
+) -> Result<(), String> {
     let mut protected = vec![source_mkv];
     for r in replaced_subs {
         protected.push(r.ass_path.as_path());
@@ -2190,7 +2506,8 @@ pub fn mux_label_video(
 
     ui::print_step("Menyusun konfigurasi track labeling & multiplexing MKV...");
 
-    let all_tracks = inspect_all_tracks(mkvmerge_bin, source_mkv)?;
+    let mut all_tracks = inspect_all_tracks(mkvmerge_bin, source_mkv)?;
+    apply_audio_language_overrides(&mut all_tracks, audio_language_overrides);
 
     let video_tracks: Vec<&MkvTrack> = all_tracks
         .iter()
@@ -2240,6 +2557,7 @@ pub fn mux_label_video(
         &video_tracks,
         &audio_tracks,
         default_audio_id,
+        audio_language_overrides,
     );
 
     // 3. Konfigurasi Binary Subtitle yang Dipertahankan vs Eksklusi Teks Subtitle yang Diganti
@@ -2329,7 +2647,8 @@ pub fn mux_combine_video_with_config(
 
     ui::print_step("Menganalisis seluruh trek untuk konfigurasi multiplexing MKV...");
 
-    let all_tracks = inspect_all_tracks(mkvmerge_bin, target_mkv)?;
+    let mut all_tracks = inspect_all_tracks(mkvmerge_bin, target_mkv)?;
+    apply_audio_language_overrides(&mut all_tracks, &config.audio_language_overrides);
 
     let video_tracks: Vec<&MkvTrack> = all_tracks
         .iter()
@@ -2554,6 +2873,7 @@ pub fn mux_combine_video_with_config(
         &video_tracks,
         &audio_tracks,
         default_audio_id,
+        &config.audio_language_overrides,
     );
 
     // Konfigurasi Subtitle Tracks Asli pada target_mkv (eksklusi ID yang dihapus & subtitle teks yang diganti versi ter-branding)

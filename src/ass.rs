@@ -1,5 +1,10 @@
 use regex::Regex;
+use std::sync::OnceLock;
 use crate::types::{AssDialogue, AssFile, SrtEntry};
+
+fn parse_any_time_ms(time_str: &str) -> u64 {
+    ass_time_to_ms(&time_str.replace(',', "."))
+}
 
 /// Mengonversi waktu format ASS (H:MM:SS.cc) ke milidetik
 pub fn ass_time_to_ms(time_str: &str) -> u64 {
@@ -320,11 +325,200 @@ pub fn format_single_line_for_claude_export(text: &str) -> String {
         .join("\\N")
 }
 
+/// Menormalkan token alfanumerik huruf kecil untuk pencocokan nama watermark/handle fansub
+fn normalize_alpha_token(text: &str) -> String {
+    text.trim()
+        .trim_start_matches('@')
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// Mengekstrak nama brand/handle fansub eksternal dari pola promo/iklan/atribusi di dalam file subtitle
+fn extract_promo_brand_tokens(items: &[(&str, u64, u64)]) -> Vec<String> {
+    static RE_AT_HANDLE: OnceLock<Regex> = OnceLock::new();
+    static RE_CRIB_SERVER: OnceLock<Regex> = OnceLock::new();
+    static RE_BY_HANDLE: OnceLock<Regex> = OnceLock::new();
+
+    let re_at = RE_AT_HANDLE.get_or_init(|| Regex::new(r"@([A-Za-z][A-Za-z0-9_.\-]{2,})").unwrap());
+    let re_crib = RE_CRIB_SERVER.get_or_init(|| {
+        Regex::new(r"(?i)\bnew\s+server\s*:\s*([A-Za-z][A-Za-z0-9_.\-]{2,})").unwrap()
+    });
+    let re_by = RE_BY_HANDLE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:subtitles?|subbed|translated|encoded)\s+(?:by|oleh)\s+@?([A-Za-z][A-Za-z0-9_.\-]{2,})").unwrap()
+    });
+
+    let mut tokens: Vec<String> = Vec::new();
+    let mut push_tok = |raw: &str| {
+        let low = raw.to_lowercase();
+        if low.len() >= 3
+            && low != "jinwoostream"
+            && low != "discord"
+            && low != "patreon"
+            && !tokens.contains(&low)
+        {
+            tokens.push(low);
+        }
+    };
+
+    for (text, _, _) in items {
+        for caps in re_at.captures_iter(text) {
+            push_tok(&caps[1]);
+        }
+        for caps in re_crib.captures_iter(text) {
+            push_tok(&caps[1]);
+        }
+        for caps in re_by.captures_iter(text) {
+            push_tok(&caps[1]);
+        }
+    }
+    tokens
+}
+
+/// Memeriksa apakah teks merupakan blok promo/iklan server Discord/komunitas eksternal murni
+pub fn is_external_promo_text(text: &str) -> bool {
+    let low = text.to_lowercase();
+    if low.contains("v1.jinwoostream.lol") || low.contains("jinwoostream") {
+        return false;
+    }
+
+    let has_external_invite = low.contains("discord.gg/")
+        || low.contains("discord.com/invite")
+        || low.contains("discordapp.com/invite")
+        || low.contains("patreon.com/")
+        || low.contains("ko-fi.com/")
+        || low.contains("buymeacoffee.com/")
+        || low.contains("trakteer.id/")
+        || low.contains("saweria.co/")
+        || low.contains("paypal.me/")
+        || low.contains("https://t.me/")
+        || low.contains("http://t.me/");
+
+    let is_server_promo = low.contains("moving to a new server")
+        || low.contains("moved to a new server")
+        || low.contains("new server:")
+        || low.contains("i've decided to make my own server")
+        || low.contains("join our discord")
+        || low.contains("join my discord")
+        || low.contains("support us on patreon")
+        || low.contains("support me on ko-fi");
+
+    has_external_invite || is_server_promo
+}
+
+/// Mendeteksi mask baris yang harus dibuang otomatis (iklan Discord/server eksternal + animasi watermark per-huruf)
+/// sambil mempertahankan dialog cerita asli, peringatan rating 18+, info novel/karya, dan catatan T/N.
+fn detect_promo_drop_mask(items: &[(&str, u64, u64)]) -> Vec<bool> {
+    let mut drop_mask = vec![false; items.len()];
+    if items.is_empty() {
+        return drop_mask;
+    }
+
+    let promo_tokens = extract_promo_brand_tokens(items);
+
+    // Pass 1: Buang iklan/promo eksternal serta watermark nama grup berdiri sendiri (mis. 'Shridhuu')
+    for (i, (text, _, _)) in items.iter().enumerate() {
+        if is_external_promo_text(text) {
+            drop_mask[i] = true;
+            continue;
+        }
+        let norm = normalize_alpha_token(text);
+        if !norm.is_empty() && promo_tokens.iter().any(|tok| norm == *tok) {
+            drop_mask[i] = true;
+        }
+    }
+
+    // Pass 2: Buang fragmen animasi watermark per-huruf (mis. 'S','h','r','i','d','u')
+    // hanya bila berada dekat baris promo/handle yang terdeteksi dan hurufnya merupakan bagian dari handle promo tsb.
+    if !promo_tokens.is_empty() {
+        let mut short_alpha = vec![None::<String>; items.len()];
+        for (i, (text, _, _)) in items.iter().enumerate() {
+            if drop_mask[i] {
+                continue;
+            }
+            let trimmed = text.trim();
+            let char_count = trimmed.chars().count();
+            if (1..=2).contains(&char_count) && trimmed.chars().all(|c| c.is_ascii_alphabetic()) {
+                short_alpha[i] = Some(trimmed.to_lowercase());
+            }
+        }
+
+        for i in 0..items.len() {
+            let Some(ref frag) = short_alpha[i] else {
+                continue;
+            };
+            let (_, start_i, end_i) = items[i];
+            let matching_token = promo_tokens
+                .iter()
+                .find(|tok| frag.chars().all(|c| tok.contains(c)));
+            let Some(_) = matching_token else {
+                continue;
+            };
+
+            let lo = i.saturating_sub(10);
+            let hi = (i + 11).min(items.len());
+            let near_dropped_promo = (lo..hi).any(|j| {
+                if !drop_mask[j] {
+                    return false;
+                }
+                let (_, start_j, end_j) = items[j];
+                let time_dist = if start_i > end_j {
+                    start_i - end_j
+                } else if start_j > end_i {
+                    start_j - end_i
+                } else {
+                    0
+                };
+                time_dist <= 30_000
+            });
+            let short_neighbors = (lo..hi).filter(|&j| short_alpha[j].is_some()).count();
+
+            if near_dropped_promo && short_neighbors >= 2 {
+                drop_mask[i] = true;
+            }
+        }
+    }
+
+    drop_mask
+}
+
+/// Menghasilkan mask baris yang dibuang dari daftar dialog ASS
+pub fn detect_drop_mask_for_dialogues(dialogues: &[AssDialogue]) -> Vec<bool> {
+    let items: Vec<(&str, u64, u64)> = dialogues
+        .iter()
+        .map(|d| {
+            (
+                d.clean_text.as_str(),
+                ass_time_to_ms(&d.start),
+                ass_time_to_ms(&d.end),
+            )
+        })
+        .collect();
+    detect_promo_drop_mask(&items)
+}
+
+/// Menghasilkan mask baris yang dibuang dari daftar entri SRT
+pub fn detect_drop_mask_for_srt(entries: &[SrtEntry]) -> Vec<bool> {
+    let items: Vec<(&str, u64, u64)> = entries
+        .iter()
+        .map(|e| {
+            (
+                e.text.as_str(),
+                parse_any_time_ms(&e.start),
+                parse_any_time_ms(&e.end),
+            )
+        })
+        .collect();
+    detect_promo_drop_mask(&items)
+}
+
 /// Membangun daftar item terjemahan bersih dari dialog ASS:
 /// 1. Melewati gambar vektor ASS (`\p1`, dll.) & baris kosong
-/// 2. Melewati style lirik Romaji/Kanji (`OP Romaji`, `ED Romaji`)
-/// 3. Menggabungkan klon efek layer ASS (mis. blur/glow Layer 0 + teks Layer 2) dengan waktu tumpang-tindih
-/// 4. Memastikan setiap nomor tetap 1 baris di Markdown menggunakan `\N`
+/// 2. Melewati iklan Discord/server eksternal & fragmen animasi watermark fansub
+/// 3. Melewati style lirik Romaji/Kanji (`OP Romaji`, `ED Romaji`)
+/// 4. Menggabungkan klon efek layer ASS (mis. blur/glow Layer 0 + teks Layer 2) dengan waktu tumpang-tindih
+/// 5. Menormalkan teks kredit ke JinwooStream & memastikan 1 baris per nomor (`\N`)
 pub fn build_claude_export_plan_for_ass(dialogues: &[AssDialogue]) -> Vec<ClaudeExportItem> {
     struct EntryState {
         prompt_idx: usize,
@@ -333,18 +527,21 @@ pub fn build_claude_export_plan_for_ass(dialogues: &[AssDialogue]) -> Vec<Claude
         end_ms: u64,
     }
 
+    let drop_mask = detect_drop_mask_for_dialogues(dialogues);
     let mut plan: Vec<ClaudeExportItem> = Vec::new();
     let mut active_by_key: Vec<EntryState> = Vec::new();
 
     for (raw_idx, dlg) in dialogues.iter().enumerate() {
-        if is_ass_vector_drawing_text(&dlg.raw_text)
+        if drop_mask[raw_idx]
+            || is_ass_vector_drawing_text(&dlg.raw_text)
             || is_romaji_or_kanji_karaoke_style(&dlg.style)
             || dlg.clean_text.trim().is_empty()
         {
             continue;
         }
 
-        let single_line = format_single_line_for_claude_export(&dlg.clean_text);
+        let sanitized_clean = sanitize_watermarks(&dlg.clean_text);
+        let single_line = format_single_line_for_claude_export(&sanitized_clean);
         if single_line.is_empty() || single_line == "." {
             continue;
         }
@@ -380,24 +577,34 @@ pub fn build_claude_export_plan_for_ass(dialogues: &[AssDialogue]) -> Vec<Claude
     plan
 }
 
-/// Membangun daftar item terjemahan bersih dari entri SRT dengan format single-line `\N`
+/// Membangun daftar item terjemahan bersih dari entri SRT dengan filter promo & format single-line `\N`
 pub fn build_claude_export_plan_for_srt(entries: &[SrtEntry]) -> Vec<ClaudeExportItem> {
-    entries
-        .iter()
-        .enumerate()
-        .map(|(i, e)| {
-            let line = format_single_line_for_claude_export(&e.text);
-            ClaudeExportItem {
-                index: i + 1,
-                single_line_text: if line.is_empty() {
-                    e.text.trim().to_string()
-                } else {
-                    line
-                },
-                target_indices: vec![i],
-            }
-        })
-        .collect()
+    let drop_mask = detect_drop_mask_for_srt(entries);
+    let mut plan = Vec::new();
+
+    for (i, e) in entries.iter().enumerate() {
+        if drop_mask[i] {
+            continue;
+        }
+        let sanitized = sanitize_watermarks(&e.text);
+        let line = format_single_line_for_claude_export(&sanitized);
+        let clean_line = if line.is_empty() {
+            sanitized.trim().to_string()
+        } else {
+            line
+        };
+        if clean_line.is_empty() || clean_line == "." {
+            continue;
+        }
+        let idx = plan.len() + 1;
+        plan.push(ClaudeExportItem {
+            index: idx,
+            single_line_text: clean_line,
+            target_indices: vec![i],
+        });
+    }
+
+    plan
 }
 
 /// Memetakan hasil terjemahan bernomor 1..plan.len() kembali ke vektor penuh 0..dialogues_len
@@ -487,16 +694,75 @@ pub fn ass_dialogues_to_srt_entries(dialogues: &[AssDialogue]) -> Vec<SrtEntry> 
     srt_entries
 }
 
-/// Membersihkan watermark seperti Kuramanime dan mengganti domain menjadi v1.jinwoostream.lol
+/// Membersihkan watermark fansub (Kuramanime, link @handle/atribusi kredit Encoder/Subtitle/Penerjemah)
+/// dan mengganti domain/kredit ke JinwooStream secara aman tanpa merusak dialog cerita.
 pub fn sanitize_watermarks(text: &str) -> String {
-    let url_regex = Regex::new(r"(?i)https?://(?:www\.)?kuramanime\.[a-z0-9.]+").unwrap();
-    let domain_regex = Regex::new(r"(?i)\bkuramanime\.(?:net|org|com|me|pro|fun|tv|site|xyz|id|co|io|biz|info|top|cc)\b").unwrap();
-    let name_regex = Regex::new(r"(?i)kuramanime").unwrap();
+    static RE_URL: OnceLock<Regex> = OnceLock::new();
+    static RE_DOMAIN: OnceLock<Regex> = OnceLock::new();
+    static RE_KURAMA: OnceLock<Regex> = OnceLock::new();
+    static RE_ROLE_BY: OnceLock<Regex> = OnceLock::new();
+    static RE_ROLE_COLON: OnceLock<Regex> = OnceLock::new();
+
+    let url_regex =
+        RE_URL.get_or_init(|| Regex::new(r"(?i)https?://(?:www\.)?kuramanime\.[a-z0-9.]+").unwrap());
+    let domain_regex = RE_DOMAIN.get_or_init(|| {
+        Regex::new(r"(?i)\bkuramanime\.(?:net|org|com|me|pro|fun|tv|site|xyz|id|co|io|biz|info|top|cc)\b")
+            .unwrap()
+    });
+    let name_regex = RE_KURAMA.get_or_init(|| Regex::new(r"(?i)kuramanime").unwrap());
+
+    // Atribusi frasa kredit dengan 'by' atau 'oleh' menuju @handle atau nama grup berkapital
+    let role_by_regex = RE_ROLE_BY.get_or_init(|| {
+        Regex::new(
+            r"(?i)(^|\\[Nn]|[^A-Za-z0-9_])((?:Subtitled|Subtitles?|Subbed|Subtitle\s+Indonesia|Encoded|Encode|Translated|Translation|Diterjemahkan|Di-?encode|Pengalih\s*Bahasa)\s+(?:by|oleh)\s+)(@[A-Za-z0-9_.\-]+(?:\s+on\s+(?:Discord|Twitter|X|Telegram))?(?:\s*(?:&|\+|dan|and)\s*@[A-Za-z0-9_.\-]+)?|(?-i:[A-Z])[A-Za-z0-9_.\-]{2,}(?:\s+on\s+(?:Discord|Twitter|X|Telegram))?)",
+        )
+        .unwrap()
+    });
+
+    // Atribusi label kredit berbentuk 'Encoder: ...', 'Subtitle: ...', 'Penerjemah: ...', 'Translator: ...'
+    let role_colon_regex = RE_ROLE_COLON.get_or_init(|| {
+        Regex::new(
+            r"(?im)(^|\||\\N|\n)(\s*(?:(?:Encoders?|Encoding|Peng-?encode|Di-?encode(?:\s+oleh)?|Subtitles?|Subbers?|Translators?|Translation|Penerjemah(?:an)?|Terjemahan(?:\s+oleh)?|Diterjemahkan(?:\s+oleh)?|Alih\s*Bahasa|Pengalih\s*Bahasa)(?:\s*(?:&|\+|dan|and|/)\s*(?:Encoders?|Encoding|Peng-?encode|Subtitles?|Subbers?|Translators?|Penerjemah|Terjemahan|Alih\s*Bahasa))?)\s*:\s*)([^\r\n|]+)",
+        )
+        .unwrap()
+    });
 
     let step1 = url_regex.replace_all(text, "https://v1.jinwoostream.lol");
     let step2 = domain_regex.replace_all(&step1, "v1.jinwoostream.lol");
     let step3 = name_regex.replace_all(&step2, "JinwooStream");
-    step3.to_string()
+
+    let step4 = role_by_regex.replace_all(&step3, |caps: &regex::Captures| {
+        let pfx = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        let role = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+        let holder = caps.get(3).map(|m| m.as_str()).unwrap_or("");
+        if holder.to_lowercase().contains("jinwoostream") {
+            caps[0].to_string()
+        } else {
+            format!("{}{}JinwooStream", pfx, role)
+        }
+    });
+
+    let step5 = role_colon_regex.replace_all(&step4, |caps: &regex::Captures| {
+        let sep = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        let label = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+        let raw_val = caps.get(3).map(|m| m.as_str()).unwrap_or("");
+        if let Some(pos) = raw_val.find("\\N") {
+            let head = &raw_val[..pos];
+            if head.to_lowercase().contains("jinwoostream") {
+                caps[0].to_string()
+            } else {
+                let trail = &head[head.trim_end().len()..];
+                format!("{}{}JinwooStream{}{}", sep, label, trail, &raw_val[pos..])
+            }
+        } else if raw_val.trim().to_lowercase().contains("jinwoostream") {
+            caps[0].to_string()
+        } else {
+            let trail = &raw_val[raw_val.trim_end().len()..];
+            format!("{}{}JinwooStream{}", sep, label, trail)
+        }
+    });
+
+    step5.to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -575,7 +841,7 @@ fn resolve_credits_timer(dialogues: &[AssDialogue]) -> (String, String) {
 fn format_ending_credit_line(start: &str, end: &str, mode: JinwooBrandMode) -> Option<String> {
     match mode {
         JinwooBrandMode::Indonesian => Some(format!(
-            "Dialogue: 0,{},{},Credits,Credits,0,0,0,,Terjemahan Bahasa Indonesia\\NJINWOOSTREAM",
+            "Dialogue: 0,{},{},Credits,Credits,0,0,0,,Terjemahan Bahasa Indonesia & Encode oleh\\NJINWOOSTREAM",
             start, end
         )),
         JinwooBrandMode::International => Some(format!(
@@ -730,8 +996,12 @@ pub fn process_existing_ass_with_options(
         out.push('\n');
     }
 
-    // Output dialogues asli dengan watermark disanitasi & mempertahankan seluruh tag/karaoke/gaya
-    for dlg in &ass.dialogues {
+    // Output dialogues asli dengan promo eksternal dibuang & watermark/atribusi kredit disanitasi ke JinwooStream
+    let drop_mask = detect_drop_mask_for_dialogues(&ass.dialogues);
+    for (i, dlg) in ass.dialogues.iter().enumerate() {
+        if drop_mask[i] {
+            continue;
+        }
         let sanitized_text = sanitize_watermarks(&dlg.raw_text);
         let sanitized_name = sanitize_watermarks(&dlg.name);
         let line = format!(
@@ -753,7 +1023,19 @@ pub fn process_existing_ass_with_options(
 
     // Injeksi baris Credits dinamis di baris paling bawah
     if options.brand_mode != JinwooBrandMode::StyleOnly {
-        let (credit_start, credit_end) = resolve_credits_timer(&ass.dialogues);
+        let kept_dialogues: Vec<AssDialogue> = ass
+            .dialogues
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !drop_mask[*i])
+            .map(|(_, d)| d.clone())
+            .collect();
+        let credit_source = if kept_dialogues.is_empty() {
+            &ass.dialogues
+        } else {
+            &kept_dialogues
+        };
+        let (credit_start, credit_end) = resolve_credits_timer(credit_source);
         if let Some(credit_line) = format_ending_credit_line(&credit_start, &credit_end, options.brand_mode) {
             out.push_str(&credit_line);
             out.push('\n');
@@ -768,6 +1050,7 @@ pub fn is_brand_dialogue(line: &str) -> bool {
     line.contains("v1.jinwoostream.lol")
         || line.contains("JinwooStream: Streaming")
         || line.contains("JinwooStream: Watch")
+        || line.contains("Terjemahan Bahasa Indonesia & Encode oleh\\NJINWOOSTREAM")
         || line.contains("Terjemahan Bahasa Indonesia\\NJINWOOSTREAM")
         || (line.contains(",Credits,Credits,") && line.contains("JINWOOSTREAM"))
 }
@@ -1002,8 +1285,12 @@ pub fn reconstruct_ass(
     out.push_str(&brand2);
     out.push('\n');
 
-    // Update teks dialog dengan hasil terjemahan & batasi maksimal 2 baris (untuk dialog percakapan)
+    // Update teks dialog dengan hasil terjemahan, buang promo eksternal, & batasi maksimal 2 baris (untuk dialog percakapan)
+    let drop_mask = detect_drop_mask_for_dialogues(&ass.dialogues);
     for (i, dlg) in ass.dialogues.iter_mut().enumerate() {
+        if drop_mask[i] {
+            continue;
+        }
         if !is_ass_vector_drawing_text(&dlg.raw_text) {
             if let Some(trans_text) = translated_texts.get(i) {
                 let clean_trans = trans_text.trim();
@@ -1020,17 +1307,26 @@ pub fn reconstruct_ass(
                     } else {
                         enforce_max_two_lines(clean_trans).replace('\n', "\\N")
                     };
-                    dlg.raw_text = format!("{}{}", dlg.tag_prefix, ass_text_format);
+                    dlg.raw_text = format!(
+                        "{}{}",
+                        dlg.tag_prefix,
+                        sanitize_watermarks(&ass_text_format)
+                    );
+                } else {
+                    dlg.raw_text = sanitize_watermarks(&dlg.raw_text);
                 }
+            } else {
+                dlg.raw_text = sanitize_watermarks(&dlg.raw_text);
             }
         }
+        let sanitized_name = sanitize_watermarks(&dlg.name);
         let line = format!(
             "Dialogue: {},{},{},{},{},{},{},{},{},{}",
             dlg.layer,
             dlg.start,
             dlg.end,
             dlg.style,
-            dlg.name,
+            sanitized_name,
             dlg.margin_l,
             dlg.margin_r,
             dlg.margin_v,
@@ -1042,7 +1338,19 @@ pub fn reconstruct_ass(
     }
 
     // 5. Injeksi Baris Credits Dinamis di Baris Paling Bawah!
-    let (credit_start, credit_end) = resolve_credits_timer(&ass.dialogues);
+    let kept_dialogues: Vec<AssDialogue> = ass
+        .dialogues
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !drop_mask[*i])
+        .map(|(_, d)| d.clone())
+        .collect();
+    let credit_source = if kept_dialogues.is_empty() {
+        &ass.dialogues
+    } else {
+        &kept_dialogues
+    };
+    let (credit_start, credit_end) = resolve_credits_timer(credit_source);
     if let Some(credit_line) =
         format_ending_credit_line(&credit_start, &credit_end, JinwooBrandMode::Indonesian)
     {
@@ -1115,8 +1423,12 @@ pub fn srt_to_jinwoostream_ass_with_options(
     let mut last_default_end = String::new();
     let re_font_tag = Regex::new(r"(?i)</?font[^>]*>").unwrap();
     let re_full_italic_span = Regex::new(r"(?is)<i>.*?</i>").unwrap();
+    let drop_mask = detect_drop_mask_for_srt(entries);
 
     for (i, dlg_or_entry) in entries.iter().enumerate() {
+        if drop_mask[i] {
+            continue;
+        }
         let entry = dlg_or_entry;
         let start_ass = srt_time_to_ass_time(&entry.start);
         let end_ass = srt_time_to_ass_time(&entry.end);

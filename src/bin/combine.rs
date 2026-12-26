@@ -674,7 +674,7 @@ fn main() {
         if final_is_forced {
             ui::print_info("- Mode Forced: tanpa dialog branding pembuka & ending credits");
         } else if final_is_indonesian {
-            ui::print_info("- Mode Indonesia: branding pembuka Indonesia & kredit 'Terjemahan Bahasa Indonesia'");
+            ui::print_info("- Mode Indonesia: branding pembuka Indonesia & kredit 'Terjemahan Bahasa Indonesia & Encode oleh'");
         } else {
             ui::print_info("- Mode Global: branding pembuka Inggris ('Presented by...') & kredit 'JINWOOSTREAM'");
         }
@@ -805,11 +805,15 @@ fn main() {
                 &lang_display,
             );
 
+            let audio_language_overrides =
+                mkv::prompt_undetermined_audio_overrides_for_mkv(&mkvmerge_bin, &target_mkv);
+
             let combine_cfg = CombinedSubtitleConfig {
                 language_code: final_lang_code.clone(),
                 track_name: final_track_name.clone(),
                 is_forced: final_is_forced,
                 exclude_target_sub_ids,
+                audio_language_overrides,
             };
 
             match mkv::mux_combine_video_with_config(

@@ -776,9 +776,9 @@ fn run_claude_translation_and_mux_workflow(
         ass::build_claude_export_plan_for_srt(srt_entries)
     };
 
-    if ass_backup.is_some() && export_plan.len() < srt_entries.len() {
+    if export_plan.len() < srt_entries.len() {
         ui::print_info(&format!(
-            "Pembersihan ASS otomatis: {} baris mentah -> {} baris siap terjemah (vektor \\p1, lirik Romaji & duplikat layer efek dilewati otomatis).",
+            "Pembersihan subtitle otomatis: {} baris mentah -> {} baris siap terjemah (vektor \\p1, promo Discord eksternal, Romaji karaoke & duplikat layer dilewati otomatis).",
             srt_entries.len(),
             export_plan.len()
         ));
@@ -1026,13 +1026,21 @@ fn run_claude_translation_and_mux_workflow(
             };
 
             let exclude_ids = prompt_exclude_target_subs_for_claude_mux(&target_sub_tracks);
+            let audio_language_overrides =
+                mkv::prompt_undetermined_audio_overrides_for_mkv(mkvmerge_bin, &target_mkv);
 
-            match mkv::mux_combine_video_with_exclusions(
+            let combine_cfg = mkv::CombinedSubtitleConfig {
+                exclude_target_sub_ids: exclude_ids,
+                audio_language_overrides,
+                ..Default::default()
+            };
+
+            match mkv::mux_combine_video_with_config(
                 mkvmerge_bin,
                 &target_mkv,
                 None,
                 &[],
-                &exclude_ids,
+                &combine_cfg,
                 &temp_final_ass,
                 &final_mkv_path,
             ) {

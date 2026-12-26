@@ -43,7 +43,7 @@ Dialogue: 0,0:22:05.00,0:22:08.00,italics,Narrator,0,0,0,,The battle continues..
 
     // 4. Verifikasi baris credits dinamis mengambil timer baris 'Default' terakhir (0:22:02.09,0:22:03.36)
     // Walaupun ada baris 'italics' setelahnya di 0:22:05.00, credits HARUS mengikuti baris Default terakhir!
-    let expected_credit_line = "Dialogue: 0,0:22:02.09,0:22:03.36,Credits,Credits,0,0,0,,Terjemahan Bahasa Indonesia\\NJINWOOSTREAM";
+    let expected_credit_line = "Dialogue: 0,0:22:02.09,0:22:03.36,Credits,Credits,0,0,0,,Terjemahan Bahasa Indonesia & Encode oleh\\NJINWOOSTREAM";
     assert!(reconstructed.contains(expected_credit_line));
 
     // 5. Verifikasi credits berada di baris paling bawah dari teks
@@ -84,10 +84,10 @@ Aku juga akan membantu!
     assert_eq!(entries.len(), 3);
     assert_eq!(entries[2].start, "00:22:02,090");
     assert_eq!(entries[2].end, "00:22:03,360");
-    assert!(entries[2].text.contains("Terjemahan Bahasa Indonesia\nJINWOOSTREAM"));
+    assert!(entries[2].text.contains("Terjemahan Bahasa Indonesia & Encode oleh\nJINWOOSTREAM"));
 
     let srt_output = entries_to_srt(&entries);
-    assert!(srt_output.contains("Terjemahan Bahasa Indonesia\nJINWOOSTREAM"));
+    assert!(srt_output.contains("Terjemahan Bahasa Indonesia & Encode oleh\nJINWOOSTREAM"));
 }
 
 #[test]
@@ -177,7 +177,7 @@ CINTA ADALAH PERASAAN YANG PALING KUAT
     assert!(ass_output.contains("Dialogue: 0,0:00:16.47,0:00:20.64,Default,,0,0,0,,KOTAK BIRU MUSIM 2"));
 
     // 4. Verifikasi baris kredit mengambil timer baris Default terakhir (0:22:20.96,0:22:23.88)
-    let expected_credit = "Dialogue: 0,0:22:20.96,0:22:23.88,Credits,Credits,0,0,0,,Terjemahan Bahasa Indonesia\\NJINWOOSTREAM";
+    let expected_credit = "Dialogue: 0,0:22:20.96,0:22:23.88,Credits,Credits,0,0,0,,Terjemahan Bahasa Indonesia & Encode oleh\\NJINWOOSTREAM";
     assert!(ass_output.contains(expected_credit));
 
     // 5. Verifikasi credits berada di baris paling bawah
@@ -385,7 +385,7 @@ fn test_real_dmk_track4_preservation() {
 
         // 4. Verifikasi baris kredit di baris paling bawah
         let last_line = reconstructed.lines().last().unwrap();
-        assert!(last_line.contains("Credits,Credits,0,0,0,,Terjemahan Bahasa Indonesia\\NJINWOOSTREAM"));
+        assert!(last_line.contains("Credits,Credits,0,0,0,,Terjemahan Bahasa Indonesia & Encode oleh\\NJINWOOSTREAM"));
     }
 }
 
@@ -667,7 +667,7 @@ Dialogue: 0,0:22:10.00,0:22:14.50,Default,Diablo,0,0,0,,Aku adalah Raja Iblis da
     let last_line = processed.lines().last().unwrap();
     assert_eq!(
         last_line,
-        "Dialogue: 0,0:22:10.00,0:22:14.50,Credits,Credits,0,0,0,,Terjemahan Bahasa Indonesia\\NJINWOOSTREAM"
+        "Dialogue: 0,0:22:10.00,0:22:14.50,Credits,Credits,0,0,0,,Terjemahan Bahasa Indonesia & Encode oleh\\NJINWOOSTREAM"
     );
 }
 
@@ -1179,7 +1179,7 @@ fn test_e2e_mux_combine_video_real_mkvmerge() {
     let id_content = fs::read_to_string(&verify_specs[3].1).unwrap();
     assert!(id_content.contains("Title: Bahasa Indonesia - JinwooStream"));
     assert!(id_content.contains("Dipersembahkan oleh v1.jinwoostream.lol"));
-    assert!(id_content.contains("Terjemahan Bahasa Indonesia\\NJINWOOSTREAM"));
+    assert!(id_content.contains("Terjemahan Bahasa Indonesia & Encode oleh\\NJINWOOSTREAM"));
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -1576,6 +1576,7 @@ fn test_e2e_combine_english_ass_and_default_rules() {
         track_name: "English".to_string(),
         is_forced: false,
         exclude_target_sub_ids: Vec::new(),
+        ..Default::default()
     };
     mux_combine_video_with_config(
         &mkvmerge,
@@ -1747,7 +1748,7 @@ fn test_ass_options_indonesian_international_and_forced_style_only() {
     assert!(id_ass.contains("JinwooStream: Streaming & Download Anime Kualitas Premium"));
     assert!(id_ass.contains(",italicstop,,0,0,0,,{\\an8}Judul Episode"));
     assert!(id_ass.contains(
-        "Dialogue: 0,0:00:15.00,0:00:18.00,Credits,Credits,0,0,0,,Terjemahan Bahasa Indonesia\\NJINWOOSTREAM"
+        "Dialogue: 0,0:00:15.00,0:00:18.00,Credits,Credits,0,0,0,,Terjemahan Bahasa Indonesia & Encode oleh\\NJINWOOSTREAM"
     ));
 
     // 2. Mode International (Subtitle selain Indonesia)
@@ -2122,7 +2123,7 @@ fn test_e2e_mux_label_video_multisub_and_in_place() {
     let chk_id = fs::read_to_string(&check_specs[3].1).unwrap();
     assert!(chk_id.contains("Title: Bahasa Indonesia - JinwooStream"));
     assert!(chk_id.contains("Dipersembahkan oleh v1.jinwoostream.lol"));
-    assert!(chk_id.contains("Terjemahan Bahasa Indonesia\\NJINWOOSTREAM"));
+    assert!(chk_id.contains("Terjemahan Bahasa Indonesia & Encode oleh\\NJINWOOSTREAM"));
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -3044,7 +3045,7 @@ fn test_e2e_label_indonesian_audio_keeps_ja_first_and_selects_dubtitle_default()
     extract_track(&mkvextract, &out_mkv, final_tracks[7].id, &ext_id_dub).unwrap();
     let id_dub_ass = fs::read_to_string(&ext_id_dub).unwrap();
     assert!(id_dub_ass.contains("Title: Bahasa Indonesia (Dubtitle) - JinwooStream"));
-    assert!(id_dub_ass.contains("Terjemahan Bahasa Indonesia\\NJINWOOSTREAM"));
+    assert!(id_dub_ass.contains("Terjemahan Bahasa Indonesia & Encode oleh\\NJINWOOSTREAM"));
 
     let ext_pt_dub = tmp.join("verify_pt_dub.ass");
     extract_track(&mkvextract, &out_mkv, final_tracks[8].id, &ext_pt_dub).unwrap();
@@ -3274,6 +3275,257 @@ fn test_madan_no_ou_ass_clean_claude_export_and_hasil_roundtrip() {
         );
     }
 }
+
+#[test]
+fn test_shridhuu_promo_filter_and_role_credit_sanitization() {
+    use jinwoosub::ass::{
+        build_claude_export_plan_for_ass, expand_claude_translations_by_plan, parse_ass,
+        process_existing_ass_with_options, reconstruct_ass, sanitize_watermarks, JinwooAssOptions,
+    };
+
+    // 1. Uji proteksi dialog normal vs penggantian atribusi Encoder/Subtitle/Penerjemah
+    assert_eq!(
+        sanitize_watermarks("She works as a translator in the palace."),
+        "She works as a translator in the palace."
+    );
+    assert_eq!(
+        sanitize_watermarks("The scroll was translated by him yesterday."),
+        "The scroll was translated by him yesterday."
+    );
+    assert_eq!(
+        sanitize_watermarks("Turn on the subtitle before watching."),
+        "Turn on the subtitle before watching."
+    );
+
+    assert_eq!(
+        sanitize_watermarks("Encoder: Judas"),
+        "Encoder: JinwooStream"
+    );
+    assert_eq!(
+        sanitize_watermarks("Penerjemah: Anitsu | Subtitle: Shridhuu"),
+        "Penerjemah: JinwooStream | Subtitle: JinwooStream"
+    );
+    assert_eq!(
+        sanitize_watermarks("Encoded by HorribleSubs\\NTranslated by FansubX"),
+        "Encoded by JinwooStream\\NTranslated by JinwooStream"
+    );
+    assert_eq!(
+        sanitize_watermarks("Diterjemahkan oleh Siapa | Di-encode oleh AdminX"),
+        "Diterjemahkan oleh JinwooStream | Di-encode oleh JinwooStream"
+    );
+    assert_eq!(
+        sanitize_watermarks(
+            "Adapted from the novel \"Dao of the Bizarre Immortal\" | Subtitles by @Shridhuu on Discord"
+        ),
+        "Adapted from the novel \"Dao of the Bizarre Immortal\" | Subtitles by JinwooStream"
+    );
+
+    // 2. Simulasi persis struktur ASS Shridhuu (promo Discord, animasi per-huruf S-h-r-i-Shridhuu-d-u, kredit campuran, dialog 14, T/N)
+    let shridhuu_ass = r#"[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,72,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Moving to a New Server!\NNew Server: Shridhuu's Crib\Nhttps://discord.gg/nZwpEP78SG\NShridhuu
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,S
+Dialogue: 0,0:00:01.20,0:00:02.00,Default,,0,0,0,,h
+Dialogue: 0,0:00:01.40,0:00:02.00,Default,,0,0,0,,r
+Dialogue: 0,0:00:01.60,0:00:02.00,Default,,0,0,0,,i
+Dialogue: 0,0:00:01.80,0:00:02.50,Default,,0,0,0,,Shridhuu
+Dialogue: 0,0:00:02.00,0:00:02.50,Default,,0,0,0,,d
+Dialogue: 0,0:00:02.20,0:00:02.50,Default,,0,0,0,,u
+Dialogue: 0,0:00:06.00,0:00:09.00,Default,,0,0,0,,New Server: Shridhuu's Crib\Nhttps://discord.gg/nZwpEP78SG
+Dialogue: 0,0:00:10.00,0:00:13.00,Default,,0,0,0,,Adapted from the novel | Subtitles by @Shridhuu on Discord
+Dialogue: 0,0:00:13.00,0:00:16.00,Default,,0,0,0,,Recommended viewing age: 18 and above\NSubtitles by @Shridhuu on Discord
+Dialogue: 0,0:00:16.50,0:00:19.00,Default,,0,0,0,,Have you gone mad too?
+Dialogue: 0,0:00:19.50,0:00:22.00,Default,,0,0,0,,T/N: Classic idiom meaning strike first.
+"#;
+
+    let parsed = parse_ass(shridhuu_ass);
+    let plan = build_claude_export_plan_for_ass(&parsed.dialogues);
+
+    // Promo server & animasi huruf S/h/r/i/Shridhuu/d/u dibuang; tersisa hanya 4 baris valid: info novel, 18+, dialog 14, T/N
+    assert_eq!(plan.len(), 4);
+    assert_eq!(
+        plan[0].single_line_text,
+        "Adapted from the novel | Subtitles by JinwooStream"
+    );
+    assert_eq!(
+        plan[1].single_line_text,
+        "Recommended viewing age: 18 and above\\NSubtitles by JinwooStream"
+    );
+    assert_eq!(plan[2].single_line_text, "Have you gone mad too?");
+    assert_eq!(
+        plan[3].single_line_text,
+        "T/N: Classic idiom meaning strike first."
+    );
+
+    let dummy_trans = vec![
+        "Diadaptasi dari novel | Subtitle oleh JinwooStream".to_string(),
+        "Usia 18+ | Subtitle oleh JinwooStream".to_string(),
+        "Apa kamu sudah gila juga?".to_string(),
+        "T/N: Idiom klasik yang berarti serang duluan.".to_string(),
+    ];
+    let expanded = expand_claude_translations_by_plan(parsed.dialogues.len(), &plan, &dummy_trans);
+    let rebuilt = reconstruct_ass(parsed.clone(), &expanded).unwrap();
+
+    assert!(!rebuilt.contains("discord.gg"));
+    assert!(!rebuilt.contains("Shridhuu"));
+    assert!(rebuilt.contains("Apa kamu sudah gila juga?"));
+    assert!(rebuilt.contains("T/N: Idiom klasik yang berarti serang duluan."));
+    assert!(rebuilt.contains("Terjemahan Bahasa Indonesia & Encode oleh\\NJINWOOSTREAM"));
+
+    // Uji juga via process_existing_ass_with_options (dipakai JinwooLabel & JinwooCombine)
+    let direct_branded =
+        process_existing_ass_with_options(shridhuu_ass, &JinwooAssOptions::indonesian()).unwrap();
+    assert!(!direct_branded.contains("discord.gg"));
+    assert!(!direct_branded.contains("Shridhuu"));
+    assert!(direct_branded.contains("Subtitles by JinwooStream"));
+    assert!(direct_branded.contains("Have you gone mad too?"));
+    assert!(direct_branded.contains("Terjemahan Bahasa Indonesia & Encode oleh\\NJINWOOSTREAM"));
+}
+
+#[test]
+fn test_doomdos_undetermined_audio_detection_catalog_and_e2e_mux() {
+    use jinwoosub::mkv::{
+        apply_audio_language_overrides, find_tool, get_major_language_catalog, inspect_all_tracks,
+        is_undetermined_audio_track, mux_combine_video_with_config,
+        mux_label_video_with_audio_overrides, resolve_labeled_track_name,
+        resolve_user_language_code_input, select_default_audio_id, CombinedSubtitleConfig,
+    };
+    use std::collections::HashMap;
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+
+    let ffmpeg = match find_tool("ffmpeg") {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    let mkvmerge = match find_tool("mkvmerge") {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+
+    // 1. Uji daftar ID language (wajib memuat th -> Thai, zh -> Chinese, ja -> Japanese, id -> Bahasa Indonesia)
+    let catalog = get_major_language_catalog(Some(&mkvmerge));
+    assert!(catalog.contains(&("th".to_string(), "Thai".to_string())));
+    assert!(catalog.contains(&("ja".to_string(), "Japanese".to_string())));
+    assert!(catalog.contains(&("zh".to_string(), "Chinese".to_string())));
+    assert!(catalog.contains(&("id".to_string(), "Bahasa Indonesia".to_string())));
+
+    assert_eq!(
+        resolve_user_language_code_input(Some(&mkvmerge), "th").unwrap(),
+        ("th".to_string(), "Thai".to_string())
+    );
+    assert_eq!(
+        resolve_user_language_code_input(Some(&mkvmerge), "tha").unwrap(),
+        ("th".to_string(), "Thai".to_string())
+    );
+    assert!(resolve_user_language_code_input(Some(&mkvmerge), "und").is_err());
+    assert!(resolve_user_language_code_input(Some(&mkvmerge), "xx999").is_err());
+
+    // 2. Uji inspeksi langsung sample real [Doomdos] jika file ada
+    let doomdos = Path::new(
+        "test_assets/[Doomdos] - The Laid-Off Cheat-Granting Mage Enjoys a Second Lease on Life - S01E12 [2160p IQ WEB-DL].mkv",
+    );
+    if doomdos.exists() {
+        let mut tracks = inspect_all_tracks(&mkvmerge, doomdos).unwrap();
+        let aud_id = {
+            let auds: Vec<_> = tracks.iter().filter(|t| t.track_type == "audio").collect();
+            assert_eq!(auds.len(), 1);
+            assert!(is_undetermined_audio_track(auds[0]));
+            auds[0].id
+        };
+
+        apply_audio_language_overrides(&mut tracks, &HashMap::from([(aud_id, "zh".to_string())]));
+        let aud_after: Vec<_> = tracks.iter().filter(|t| t.track_type == "audio").collect();
+        assert!(!is_undetermined_audio_track(aud_after[0]));
+        assert_eq!(
+            resolve_labeled_track_name(Some(&mkvmerge), aud_after[0]),
+            "Chinese"
+        );
+    }
+
+    // 3. Uji E2E nyata dengan ffmpeg + mkvmerge: audio 'und' diubah ke 'zh' via JinwooLabel & ke 'th' via JinwooCombine
+    let tmp = Path::new("temp_sub").join("test_e2e_und_audio_override");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let raw_ass = tmp.join("id.ass");
+    fs::write(
+        &raw_ass,
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Gandhi Sans,24,&H00FFFFFF,&H000000FF,&H00000000,&HA0000000,-1,0,0,0,100,100,0,0,1,1.2,0.5,2,10,10,20,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Halo\n",
+    )
+    .unwrap();
+
+    let und_mkv = tmp.join("[Doomdos]_und_audio.mkv");
+    let ok = Command::new(&ffmpeg)
+        .args([
+            "-y", "-f", "lavfi", "-i", "color=c=black:s=320x180:d=2",
+            "-f", "lavfi", "-i", "anullsrc=d=2",
+            "-map", "0:v", "-map", "1:a",
+            "-metadata:s:a:0", "language=und",
+            "-c:v", "libx264", "-c:a", "aac",
+            und_mkv.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "ffmpeg failed: {}", String::from_utf8_lossy(&ok.stderr));
+
+    let in_tracks = inspect_all_tracks(&mkvmerge, &und_mkv).unwrap();
+    let in_aud = in_tracks.iter().find(|t| t.track_type == "audio").unwrap();
+    assert!(is_undetermined_audio_track(in_aud));
+
+    // Uji JinwooLabel override -> Chinese [zh]
+    let out_label_mkv = tmp.join("labeled_zh.mkv");
+    mux_label_video_with_audio_overrides(
+        &mkvmerge,
+        &und_mkv,
+        &[],
+        None,
+        &HashMap::from([(in_aud.id, "zh".to_string())]),
+        &out_label_mkv,
+    )
+    .unwrap();
+    let out_lbl_tracks = inspect_all_tracks(&mkvmerge, &out_label_mkv).unwrap();
+    let out_lbl_aud = out_lbl_tracks.iter().find(|t| t.track_type == "audio").unwrap();
+    assert_eq!(out_lbl_aud.properties.language_ietf, "zh");
+    assert_eq!(out_lbl_aud.properties.track_name, "Chinese");
+    assert!(out_lbl_aud.properties.default_track);
+    assert_eq!(select_default_audio_id(&[out_lbl_aud]), Some(out_lbl_aud.id));
+
+    // Uji JinwooCombine / JinwooExtractSub override -> Thai [th]
+    let out_comb_mkv = tmp.join("combined_th.mkv");
+    let cfg = CombinedSubtitleConfig {
+        audio_language_overrides: HashMap::from([(in_aud.id, "th".to_string())]),
+        ..Default::default()
+    };
+    mux_combine_video_with_config(
+        &mkvmerge,
+        &und_mkv,
+        None,
+        &[],
+        &cfg,
+        &raw_ass,
+        &out_comb_mkv,
+    )
+    .unwrap();
+    let out_cmb_tracks = inspect_all_tracks(&mkvmerge, &out_comb_mkv).unwrap();
+    let out_cmb_aud = out_cmb_tracks.iter().find(|t| t.track_type == "audio").unwrap();
+    assert_eq!(out_cmb_aud.properties.language_ietf, "th");
+    assert_eq!(out_cmb_aud.properties.track_name, "Thai");
+    assert!(out_cmb_aud.properties.default_track);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 
 
 
